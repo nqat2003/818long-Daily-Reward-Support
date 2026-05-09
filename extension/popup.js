@@ -23,6 +23,7 @@ const els = {
 function isClaimResetDue(claimedAt) {
   if (!claimedAt) return true;
   const claimed = new Date(claimedAt);
+  if (isNaN(claimed.getTime())) return true;
   const now = new Date();
   const claimedDate = claimed.toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
   const nowDate = now.toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
