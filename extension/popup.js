@@ -523,6 +523,10 @@ async function claimAccount(index, buttonEl) {
 
     addStep("\u2705", "Daily task prize claimed", null, "success");
 
+    account.claimedAt = new Date().toISOString();
+    await saveAccounts();
+    renderAccounts();
+
   } catch (error) {
     addStep("\u274C", "Error", error.message, "error");
   } finally {
