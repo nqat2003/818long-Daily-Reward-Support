@@ -303,14 +303,26 @@ function renderAccounts() {
     name.className = "account-name";
     name.textContent = account.username;
 
+    const isDone = account.claimedAt && !isClaimResetDue(account.claimedAt);
+    if (isDone) {
+      const tick = document.createElement("span");
+      tick.className = "account-done";
+      tick.textContent = "\u2705";
+      tick.title = "Claimed today";
+      name.appendChild(tick);
+    }
+
     const actions = document.createElement("div");
     actions.className = "account-actions";
 
-    const claimBtn = document.createElement("button");
-    claimBtn.type = "button";
-    claimBtn.className = "btn-claim";
-    claimBtn.textContent = "Claim";
-    claimBtn.addEventListener("click", () => claimAccount(index, claimBtn));
+    if (!isDone) {
+      const claimBtn = document.createElement("button");
+      claimBtn.type = "button";
+      claimBtn.className = "btn-claim";
+      claimBtn.textContent = "Claim";
+      claimBtn.addEventListener("click", () => claimAccount(index, claimBtn));
+      actions.appendChild(claimBtn);
+    }
 
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
@@ -318,8 +330,8 @@ function renderAccounts() {
     deleteBtn.textContent = "\u{1F5D1}";
     deleteBtn.title = "Delete account";
     deleteBtn.addEventListener("click", () => deleteAccount(index));
+    actions.appendChild(deleteBtn);
 
-    actions.append(claimBtn, deleteBtn);
     item.append(name, actions);
     els.accountsList.appendChild(item);
   });
