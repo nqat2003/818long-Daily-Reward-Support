@@ -11,7 +11,7 @@
 
 body {
   margin: 0;
-  min-width: 400px;
+  min-width: 720px;
   overflow-y: auto;
 }
 
@@ -19,6 +19,88 @@ body {
   display: grid;
   gap: 12px;
   padding: 14px;
+}
+
+.popup-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.header-left {
+  display: grid;
+  gap: 4px;
+}
+
+.lang-switcher {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lang-btn {
+  background: none;
+  border: none;
+  color: #8b949e;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 4px;
+  border-radius: 4px;
+  line-height: 1;
+}
+
+.lang-btn:hover {
+  color: #1f6feb;
+}
+
+.lang-btn.active {
+  color: #1f6feb;
+  background: #e6f0fe;
+}
+
+.lang-divider {
+  color: #dce2ea;
+  font-size: 11px;
+  user-select: none;
+}
+
+.layout {
+  display: flex;
+  gap: 12px;
+}
+
+.layout > section {
+  min-width: 0;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.layout > .accounts {
+  flex: 3;
+}
+
+.layout > .results {
+  flex: 2;
+}
+
+.claim-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.claim-block + .claim-block {
+  border-top: 1px solid #e1e4e8;
+  padding-top: 8px;
+}
+
+.claim-header {
+  color: #1f6feb;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 h1 {
@@ -341,4 +423,102 @@ h1 {
   font-size: 13px;
   margin-left: 6px;
   vertical-align: middle;
+}
+
+/* Bulk add toggle */
+.add-mode-toggle {
+  text-align: center;
+  margin-top: 6px;
+}
+
+.link-like {
+  background: none;
+  border: none;
+  color: #1f6feb;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.link-like:hover {
+  color: #175bd1;
+}
+
+/* Bulk add form */
+.bulk-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bulk-add-form textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: monospace;
+  font-size: 12px;
+  padding: 6px;
+  border: 1px solid #dce2ea;
+  border-radius: 6px;
+}
+
+.bulk-error {
+  color: #cf222e;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.bulk-error ul {
+  padding-left: 16px;
+  margin: 4px 0;
+}
+
+.bulk-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Bulk confirmation */
+.bulk-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.confirm-heading {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.bulk-confirm-list {
+  max-height: 160px;
+  overflow-y: auto;
+  border: 1px solid #dce2ea;
+  padding: 6px;
+  background: #f6f7f9;
+  border-radius: 6px;
+}
+
+.confirm-row {
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.confirm-user {
+  font-weight: 600;
+}
+
+.confirm-pass {
+  color: #5d6978;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.hidden {
+  display: none;
 }

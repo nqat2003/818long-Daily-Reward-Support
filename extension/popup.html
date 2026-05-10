@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>818Long Daily Rewards</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="popup-header">
+        <div class="header-left">
+          <h1 data-i18n="title">Daily Rewards</h1>
+          <p class="notice" data-i18n-html="notice">Requires <a href="http://mf.818long.com/" target="_blank">mf.818long.com</a> to be open in a tab.</p>
+        </div>
+        <div class="lang-switcher">
+          <button type="button" class="lang-btn" data-lang="en" title="English">EN</button>
+          <span class="lang-divider">|</span>
+          <button type="button" class="lang-btn" data-lang="vi" title="Tiếng Việt">VI</button>
+        </div>
+      </header>
+
+      <div class="layout">
+        <section class="accounts" id="accountsSection">
+          <div id="addFormWrapper">
+            <form id="addAccountForm" class="add-form">
+              <input type="text" id="newUsername" data-i18n-placeholder="usernamePlaceholder" placeholder="Username" required autocomplete="off">
+              <input type="password" id="newPassword" data-i18n-placeholder="passwordPlaceholder" placeholder="Password" required autocomplete="off">
+              <button type="submit" class="btn-add" data-i18n="addAccount">Add Account</button>
+            </form>
+            <div class="add-mode-toggle">
+              <button type="button" id="btnShowBulk" class="link-like" data-i18n="bulkAdd">Bulk Add</button>
+            </div>
+
+            <form id="bulkAddForm" class="bulk-add-form hidden">
+              <textarea id="bulkAccountsInput" rows="6" data-i18n-placeholder="bulkPlaceholder" placeholder="username,password&#10;username,password" required></textarea>
+              <div id="bulkErrorBox" class="bulk-error hidden"></div>
+              <div class="bulk-actions">
+                <button type="submit" class="btn-add" data-i18n="addAccounts">Add Accounts</button>
+                <button type="button" id="btnBackToSingle" class="btn-secondary" data-i18n="backToSingle">Back to Single</button>
+              </div>
+            </form>
+
+            <div id="bulkConfirmBox" class="bulk-confirm hidden">
+              <p class="confirm-heading" data-i18n="confirmHeading">The following accounts will be added:</p>
+              <div id="bulkConfirmList" class="bulk-confirm-list"></div>
+              <div class="confirm-actions">
+                <button type="button" id="btnBulkEdit" class="btn-secondary" data-i18n="edit">Edit</button>
+                <button type="button" id="btnBulkConfirm" class="btn-add" data-i18n="confirmAdd">Confirm Add</button>
+              </div>
+            </div>
+          </div>
+          <div id="accountsList" class="accounts-list"></div>
+        </section>
+
+        <section class="results" id="resultsSection">
+          <div id="resultsList"></div>
+        </section>
+      </div>
+    </main>
+
+    <div id="captchaModal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <h3 data-i18n="enterCaptcha">Enter Captcha</h3>
+        <img id="captchaImage" src="" alt="Captcha">
+        <input type="text" id="captchaInput" data-i18n-placeholder="captchaPlaceholder" placeholder="Captcha code" maxlength="10" autocomplete="off">
+        <div class="modal-actions">
+          <button type="button" id="captchaCancel" class="btn-secondary" data-i18n="cancel">Cancel</button>
+          <button type="button" id="captchaSubmit" class="btn-primary" data-i18n="loginAndClaim">Login &amp; Claim</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="i18n.js"></script>
+    <script src="apiClient.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

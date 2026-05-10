@@ -6,6 +6,8 @@ const state = {
   captchaReject: null,
 };
 
+let activeClaimBlock = null;
+
 const els = {
   addAccountForm: document.getElementById("addAccountForm"),
   newUsername: document.getElementById("newUsername"),
@@ -18,7 +20,193 @@ const els = {
   captchaInput: document.getElementById("captchaInput"),
   captchaSubmit: document.getElementById("captchaSubmit"),
   captchaCancel: document.getElementById("captchaCancel"),
+  btnShowBulk: document.getElementById("btnShowBulk"),
+  bulkAddForm: document.getElementById("bulkAddForm"),
+  bulkAccountsInput: document.getElementById("bulkAccountsInput"),
+  bulkErrorBox: document.getElementById("bulkErrorBox"),
+  btnBackToSingle: document.getElementById("btnBackToSingle"),
+  bulkConfirmBox: document.getElementById("bulkConfirmBox"),
+  bulkConfirmList: document.getElementById("bulkConfirmList"),
+  btnBulkEdit: document.getElementById("btnBulkEdit"),
+  btnBulkConfirm: document.getElementById("btnBulkConfirm"),
 };
+
+function applyTranslations() {
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll("[data-i18n-html]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-html");
+    if (key) el.innerHTML = t(key);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-placeholder");
+    if (key) el.placeholder = t(key);
+  });
+  updateLangSwitcher();
+}
+
+function updateLangSwitcher() {
+  document.querySelectorAll(".lang-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.lang === getCurrentLanguage());
+  });
+}
+
+async function switchLanguage(lang) {
+  await saveLanguage(lang);
+  applyTranslations();
+  renderAccounts();
+}
+
+function showAddMode(mode) {
+  const isSingle = mode === "single";
+  const isBulk = mode === "bulk";
+  const isConfirm = mode === "confirm";
+
+  els.addAccountForm.classList.toggle("hidden", !isSingle);
+  els.btnShowBulk.parentElement.classList.toggle("hidden", !isSingle);
+  els.bulkAddForm.classList.toggle("hidden", !isBulk);
+  els.bulkConfirmBox.classList.toggle("hidden", !isConfirm);
+}
+
+function parseBulkInput(text) {
+  const lines = text.split(/\r?\n/);
+  const accounts = [];
+  const errors = [];
+  const seenUsernames = new Map(); // username -> first line number
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const parts = line.split(",");
+    if (parts.length !== 2 || !parts[0].trim() || !parts[1]) {
+      errors.push(t("bulkErrorInvalidLine", { line: i + 1, rawLine }));
+      continue;
+    }
+
+    const username = parts[0].trim();
+    const password = parts[1];
+
+    if (seenUsernames.has(username)) {
+      errors.push(t("bulkErrorDuplicate", { username, line1: seenUsernames.get(username), line2: i + 1 }));
+    } else {
+      seenUsernames.set(username, i + 1);
+    }
+
+    accounts.push({ username, password, line: i + 1 });
+  }
+
+  if (accounts.length === 0 && errors.length === 0) {
+    errors.push(t("bulkErrorEmpty"));
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  for (const account of accounts) {
+    const exists = state.accounts.some((a) => a.username === account.username);
+    if (exists) {
+      errors.push(t("bulkErrorAlreadyExists", { username: account.username, line: account.line }));
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  return { ok: true, accounts: accounts.map((a) => ({ username: a.username, password: a.password })) };
+}
+
+function renderBulkConfirm(accounts) {
+  els.bulkConfirmList.textContent = "";
+  for (const account of accounts) {
+    const row = document.createElement("div");
+    row.className = "confirm-row";
+    row.innerHTML =
+      '<span class="confirm-user"></span> — <span class="confirm-pass"></span>';
+    row.querySelector(".confirm-user").textContent = account.username;
+    row.querySelector(".confirm-pass").textContent = account.password;
+    els.bulkConfirmList.appendChild(row);
+  }
+}
+
+let lastBulkText = "";
+let lastBulkAccounts = [];
+
+function submitBulkAdd(event) {
+  event.preventDefault();
+  const text = els.bulkAccountsInput.value;
+  lastBulkText = text;
+
+  const result = parseBulkInput(text);
+  if (!result.ok) {
+    els.bulkErrorBox.classList.remove("hidden");
+    els.bulkErrorBox.textContent = "";
+    const ul = document.createElement("ul");
+    for (const error of result.errors) {
+      const li = document.createElement("li");
+      li.textContent = error;
+      ul.appendChild(li);
+    }
+    els.bulkErrorBox.appendChild(ul);
+    return;
+  }
+
+  els.bulkErrorBox.classList.add("hidden");
+  els.bulkErrorBox.textContent = "";
+  lastBulkAccounts = result.accounts;
+  renderBulkConfirm(lastBulkAccounts);
+  showAddMode("confirm");
+}
+
+async function confirmBulkAdd() {
+  els.btnBulkConfirm.disabled = true;
+  const originalLength = state.accounts.length;
+  try {
+    for (const account of lastBulkAccounts) {
+      state.accounts.push(account);
+    }
+    await saveAccounts();
+    renderAccounts();
+    showResults();
+    addStep("\u2705", t("accountsSaved"), t("accountsAddedSuccess", { count: lastBulkAccounts.length }), "success");
+    lastBulkAccounts = [];
+    lastBulkText = "";
+    els.bulkAccountsInput.value = "";
+    showAddMode("single");
+  } catch (error) {
+    state.accounts.length = originalLength;
+    showResults();
+    addStep("\u274C", t("failedToSaveAccounts"), error.message, "error");
+  } finally {
+    els.btnBulkConfirm.disabled = false;
+  }
+}
+
+function editBulkAdd() {
+  els.bulkAccountsInput.value = lastBulkText;
+  showAddMode("bulk");
+}
+
+function switchToBulk() {
+  els.bulkAccountsInput.value = lastBulkText;
+  els.bulkErrorBox.classList.add("hidden");
+  els.bulkErrorBox.textContent = "";
+  showAddMode("bulk");
+}
+
+function switchToSingle() {
+  lastBulkText = "";
+  lastBulkAccounts = [];
+  els.bulkAccountsInput.value = "";
+  els.bulkErrorBox.classList.add("hidden");
+  els.bulkErrorBox.textContent = "";
+  showAddMode("single");
+}
 
 function isClaimResetDue(claimedAt) {
   if (!claimedAt) return true;
@@ -215,7 +403,8 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
         }
 
         var signInData = signInList.response;
-        var signDay = Number((signInData && signInData.data && signInData.data.signDay) || -1);
+        var rawSignDay = signInData && signInData.data ? signInData.data.signDay : undefined;
+        var signDay = (rawSignDay !== undefined && rawSignDay !== null) ? Number(rawSignDay) : -1;
         var dateNo = signDay >= 0 ? signDay + 1 : 0;
         if (dateNo <= 0) {
           return { ok: false, failedStep: "getSignInList", call: signInList, error: "Could not determine sign-in day" };
@@ -261,7 +450,11 @@ function addStep(icon, title, detail, type) {
       '<div class="step-title">' + title + '</div>' +
       (detail ? '<div class="step-detail' + (type === "error" ? " error-detail" : "") + '">' + detail + '</div>' : "") +
     '</div>';
-  els.resultsList.appendChild(step);
+  if (activeClaimBlock) {
+    activeClaimBlock.appendChild(step);
+  } else {
+    els.resultsList.prepend(step);
+  }
   return step;
 }
 
@@ -272,6 +465,24 @@ function clearResults() {
 
 function showResults() {
   els.resultsSection.hidden = false;
+}
+
+function createClaimBlock(username) {
+  showResults();
+  const block = document.createElement("div");
+  block.className = "claim-block";
+
+  const header = document.createElement("div");
+  header.className = "claim-header";
+  header.textContent = t("claiming", { username });
+  block.appendChild(header);
+
+  els.resultsList.prepend(block);
+  activeClaimBlock = block;
+}
+
+function clearActiveClaimBlock() {
+  activeClaimBlock = null;
 }
 
 async function loadAccounts() {
@@ -289,7 +500,7 @@ function renderAccounts() {
   if (state.accounts.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty-hint";
-    empty.textContent = "No saved accounts yet.";
+    empty.textContent = t("noSavedAccounts");
     empty.style.cssText = "color:#5d6978;font-size:12px;margin:0;text-align:center;padding:8px 0;";
     els.accountsList.appendChild(empty);
     return;
@@ -308,7 +519,7 @@ function renderAccounts() {
       const tick = document.createElement("span");
       tick.className = "account-done";
       tick.textContent = "\u2705";
-      tick.title = "Claimed today";
+      tick.title = t("claimedToday");
       name.appendChild(tick);
     }
 
@@ -319,7 +530,7 @@ function renderAccounts() {
       const claimBtn = document.createElement("button");
       claimBtn.type = "button";
       claimBtn.className = "btn-claim";
-      claimBtn.textContent = "Claim";
+      claimBtn.textContent = t("claim");
       claimBtn.addEventListener("click", () => claimAccount(index, claimBtn));
       actions.appendChild(claimBtn);
     }
@@ -328,7 +539,7 @@ function renderAccounts() {
     deleteBtn.type = "button";
     deleteBtn.className = "btn-delete";
     deleteBtn.textContent = "\u{1F5D1}";
-    deleteBtn.title = "Delete account";
+    deleteBtn.title = t("deleteAccount");
     deleteBtn.addEventListener("click", () => deleteAccount(index));
     actions.appendChild(deleteBtn);
 
@@ -348,8 +559,8 @@ async function addAccount(event) {
 
   const exists = state.accounts.some((a) => a.username === username);
   if (exists) {
-    clearResults();
-    addStep("\u274C", "Account already exists", 'Username "' + username + '" is already saved.', "error");
+    showResults();
+    addStep("\u274C", t("accountAlreadyExists"), t("addedSuccessfully", { username }), "error");
     return;
   }
 
@@ -359,12 +570,12 @@ async function addAccount(event) {
     els.newUsername.value = "";
     els.newPassword.value = "";
     renderAccounts();
-    clearResults();
-    addStep("\u2705", "Account saved", '"' + username + '" added successfully.', "success");
+    showResults();
+    addStep("\u2705", t("accountSaved"), t("addedSuccessfully", { username }), "success");
   } catch (error) {
     state.accounts.pop();
-    clearResults();
-    addStep("\u274C", "Failed to save", error.message, "error");
+    showResults();
+    addStep("\u274C", t("failedToSave"), error.message, "error");
   }
 }
 
@@ -373,8 +584,8 @@ async function deleteAccount(index) {
   state.accounts.splice(index, 1);
   await saveAccounts();
   renderAccounts();
-  clearResults();
-  addStep("\u{1F5D1}", "Account removed", '"' + (account ? account.username : "") + '" was deleted.', "success");
+  showResults();
+  addStep("\u{1F5D1}", t("accountRemoved"), t("wasDeleted", { username: account ? account.username : "" }), "success");
 }
 
 function showCaptchaModal(captchaDataUrl) {
@@ -406,29 +617,29 @@ function extractRewardName(reward) {
 
 function friendlyErrorMessage(failedStep, claimResult) {
   var call = claimResult && claimResult.call;
-  var state = call && call.response && call.response.state;
+  var stateVal = call && call.response && call.response.state;
   var message = claimResult.error || "";
 
-  if (Number(state) === 100024) {
-    if (failedStep === "doSignin") return "Daily sign-in reward already claimed today.";
-    if (failedStep === "getTaskPrize") return "Daily task prize already claimed today.";
-    return "Reward already claimed.";
+  if (Number(stateVal) === 100024) {
+    if (failedStep === "doSignin") return t("dailySignInAlreadyClaimed");
+    if (failedStep === "getTaskPrize") return t("dailyTaskAlreadyClaimed");
+    return t("rewardAlreadyClaimed");
   }
 
-  if (Number(state) === 100002) return "Captcha expired, please try again.";
+  if (Number(stateVal) === 100002) return t("captchaExpiredPleaseRetry");
 
   if (message) return message;
 
-  return "Failed at " + (failedStep || "unknown step") + ".";
+  return t("failedAt", { step: failedStep || "unknown step" });
 }
 
 function friendlyLoginError(error) {
-  if (!error) return "Login failed for an unknown reason.";
+  if (!error) return t("loginFailedUnknown");
   if (error.includes("state=500") || error.includes("\u8D26\u53F7\u4E0D\u5B58\u5728") || error.includes("\u5BC6\u7801\u9519\u8BEF")) {
-    return "Username or password is incorrect.";
+    return t("usernameOrPasswordIncorrect");
   }
   if (error.includes("state=100002") || error.includes("\u9A8C\u8BC1\u7801")) {
-    return "Captcha expired or incorrect, please try again.";
+    return t("captchaExpiredOrIncorrect");
   }
   return error;
 }
@@ -441,95 +652,96 @@ async function claimAccount(index, buttonEl) {
 
   const originalText = buttonEl.textContent;
   buttonEl.disabled = true;
-  buttonEl.textContent = "Working\u2026";
+  buttonEl.textContent = t("working");
 
-  clearResults();
+  createClaimBlock(account.username);
 
   try {
-    addStep("\u23F3", "Finding website tab\u2026", null, "pending");
+    addStep("\u23F3", t("findingWebsiteTab"), null, "pending");
 
     let tab = await findSiteTab();
     if (!tab) {
-      addStep("\u23F3", "Opening mf.818long.com\u2026", null, "pending");
+      addStep("\u23F3", t("openingWebsite"), null, "pending");
       const newTab = await chromeCall("tabs", "create", [{ url: SITE_ORIGIN + "/" }]);
       await new Promise((resolve) => setTimeout(resolve, 1500));
       tab = await findSiteTab();
       if (!tab) {
-        addStep("\u274C", "Website not found", "Could not open http://mf.818long.com/", "error");
+        addStep("\u274C", t("websiteNotFound"), t("couldNotOpenWebsite"), "error");
         return;
       }
     }
 
-    addStep("\u2705", "Website tab ready", null, "success");
-    addStep("\u23F3", "Fetching captcha\u2026", null, "pending");
+    addStep("\u2705", t("websiteTabReady"), null, "success");
+    addStep("\u23F3", t("fetchingCaptcha"), null, "pending");
 
     const captchaResult = await getCaptchaInTab(tab.id);
     if (!captchaResult || !captchaResult.ok) {
-      addStep("\u274C", "Captcha failed", captchaResult ? captchaResult.error : "No result from getCaptcha", "error");
+      addStep("\u274C", t("captchaFailed"), captchaResult ? captchaResult.error : t("noResultFromCaptcha"), "error");
       return;
     }
 
     showCaptchaModal(captchaResult.dataUrl);
     const code = await waitForCaptchaInput();
     if (!code) {
-      addStep("\u274C", "Cancelled", "You cancelled the captcha input.", "error");
+      addStep("\u274C", t("cancelled"), t("youCancelledCaptcha"), "error");
       return;
     }
 
-    addStep("\u23F3", "Logging in as " + account.username + "\u2026", null, "pending");
+    addStep("\u23F3", t("loggingInAs", { username: account.username }), null, "pending");
 
     const loginResult = await doLoginInTab(tab.id, account.username, account.password, code);
     if (!loginResult) {
-      addStep("\u274C", "Login failed", "No result returned from login.", "error");
+      addStep("\u274C", t("loginFailed"), t("noResultFromLogin"), "error");
       return;
     }
     if (!loginResult.ok) {
-      addStep("\u274C", "Login failed", friendlyLoginError(loginResult.error), "error");
+      addStep("\u274C", t("loginFailed"), friendlyLoginError(loginResult.error), "error");
       return;
     }
     if (!loginResult.userId || !loginResult.token) {
-      addStep("\u274C", "Login failed", "Token or userId missing from response.", "error");
+      addStep("\u274C", t("loginFailed"), t("tokenOrUserIdMissing"), "error");
       return;
     }
 
-    addStep("\u2705", "Logged in as " + loginResult.username, "User ID: " + loginResult.userId, "success");
+    addStep("\u2705", t("loggedInAs", { username: loginResult.username }), t("userId", { userId: loginResult.userId }), "success");
 
-    addStep("\u23F3", "Claiming daily sign-in reward\u2026", null, "pending");
+    addStep("\u23F3", t("claimingDailyReward"), null, "pending");
 
     const claimResult = await claimWithCredentialsInTab(tab.id, loginResult.token, loginResult.userId);
     if (!claimResult) {
-      addStep("\u274C", "Claim failed", "No result returned from claim sequence.", "error");
+      addStep("\u274C", t("claimFailed"), t("noResultFromClaim"), "error");
       return;
     }
     if (!claimResult.ok) {
       const step = claimResult.failedStep || "Unknown";
       const call = claimResult && claimResult.call;
-      const state = call && call.response && call.response.state;
+      const stateVal = call && call.response && call.response.state;
       const msg = friendlyErrorMessage(step, claimResult);
-      const isAlreadyClaimed = Number(state) === 100024;
-      addStep(isAlreadyClaimed ? "\u26A0\uFE0F" : "\u274C", isAlreadyClaimed ? "Already claimed" : "Claim failed", msg, isAlreadyClaimed ? "success" : "error");
+      const isAlreadyClaimed = Number(stateVal) === 100024;
+      addStep(isAlreadyClaimed ? "\u26A0\uFE0F" : "\u274C", isAlreadyClaimed ? t("alreadyClaimed") : t("claimFailed"), msg, isAlreadyClaimed ? "success" : "error");
       return;
     }
 
     const rewardName = extractRewardName(claimResult.reward);
     addStep(
       "\u2705",
-      "Daily sign-in reward claimed",
+      t("dailySignInRewardClaimed"),
       rewardName
-        ? "Day " + claimResult.dateNo + ": " + rewardName
-        : "Day " + claimResult.dateNo,
+        ? t("dayReward", { day: claimResult.dateNo, reward: rewardName })
+        : t("day", { day: claimResult.dateNo }),
       "success"
     );
 
-    addStep("\u2705", "Daily task prize claimed", null, "success");
+    addStep("\u2705", t("dailyTaskPrizeClaimed"), null, "success");
 
     account.claimedAt = new Date().toISOString();
     await saveAccounts();
     renderAccounts();
 
   } catch (error) {
-    addStep("\u274C", "Error", error.message, "error");
+    addStep("\u274C", t("error"), error.message, "error");
   } finally {
+    clearActiveClaimBlock();
     buttonEl.disabled = false;
     buttonEl.textContent = originalText;
   }
@@ -559,6 +771,11 @@ function onCaptchaCancel() {
 
 document.addEventListener("DOMContentLoaded", () => {
   els.addAccountForm.addEventListener("submit", addAccount);
+  els.btnShowBulk.addEventListener("click", switchToBulk);
+  els.bulkAddForm.addEventListener("submit", submitBulkAdd);
+  els.btnBackToSingle.addEventListener("click", switchToSingle);
+  els.btnBulkEdit.addEventListener("click", editBulkAdd);
+  els.btnBulkConfirm.addEventListener("click", confirmBulkAdd);
   els.captchaSubmit.addEventListener("click", onCaptchaSubmit);
   els.captchaCancel.addEventListener("click", onCaptchaCancel);
   els.captchaInput.addEventListener("keydown", (event) => {
@@ -570,8 +787,15 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  loadAccounts().then(renderAccounts).catch((error) => {
-    clearResults();
-    addStep("\u274C", "Failed to load accounts", error.message, "error");
+  document.querySelectorAll(".lang-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchLanguage(btn.dataset.lang));
+  });
+
+  loadLanguage().then(() => {
+    applyTranslations();
+    loadAccounts().then(renderAccounts).catch((error) => {
+      showResults();
+      addStep("\u274C", t("failedToLoadAccounts"), error.message, "error");
+    });
   });
 });

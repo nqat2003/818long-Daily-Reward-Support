@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "818Long Daily Rewards",
+  "description": "Claim the daily sign-in and task rewards from mf.818long.com.",
+  "version": "1.0.0",
+  "action": {
+    "default_title": "818Long Daily Rewards",
+    "default_popup": "popup.html"
+  },
+  "permissions": [
+    "activeTab",
+    "cookies",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://mf.818long.com/*",
+    "http://mfapi.818long.com/*"
+  ]
+}
