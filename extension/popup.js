@@ -7,6 +7,9 @@ const state = {
 };
 
 let activeClaimBlock = null;
+let isClaimAllRunning = false;
+
+const CANCELLED = { __cancelled: true };
 
 const els = {
   addAccountForm: document.getElementById("addAccountForm"),
@@ -29,6 +32,7 @@ const els = {
   bulkConfirmList: document.getElementById("bulkConfirmList"),
   btnBulkEdit: document.getElementById("btnBulkEdit"),
   btnBulkConfirm: document.getElementById("btnBulkConfirm"),
+  btnClaimAll: document.getElementById("btnClaimAll"),
 };
 
 function applyTranslations() {
@@ -644,6 +648,98 @@ function friendlyLoginError(error) {
   return error;
 }
 
+async function doLoginWithCaptchaRetry(tabId, account) {
+  while (true) {
+    addStep("\u23F3", t("fetchingCaptcha"), null, "pending");
+
+    const captchaResult = await getCaptchaInTab(tabId);
+    if (!captchaResult || !captchaResult.ok) {
+      addStep("\u274C", t("captchaFailed"), captchaResult ? captchaResult.error : t("noResultFromCaptcha"), "error");
+      return null;
+    }
+
+    showCaptchaModal(captchaResult.dataUrl);
+    let code;
+    try {
+      code = await waitForCaptchaInput();
+    } catch (e) {
+      addStep("\u274C", t("cancelled"), t("youCancelledCaptcha"), "error");
+      return CANCELLED;
+    }
+
+    if (!code) {
+      addStep("\u274C", t("cancelled"), t("youCancelledCaptcha"), "error");
+      return CANCELLED;
+    }
+
+    addStep("\u23F3", t("loggingInAs", { username: account.username }), null, "pending");
+
+    const loginResult = await doLoginInTab(tabId, account.username, account.password, code);
+    if (!loginResult) {
+      addStep("\u274C", t("loginFailed"), t("noResultFromLogin"), "error");
+      return null;
+    }
+
+    if (loginResult.ok) {
+      if (!loginResult.userId || !loginResult.token) {
+        addStep("\u274C", t("loginFailed"), t("tokenOrUserIdMissing"), "error");
+        return null;
+      }
+      return loginResult;
+    }
+
+    if (loginResult.error &&
+        (loginResult.error.includes("state=100002") || loginResult.error.includes("\u9A8C\u8BC1\u7801"))) {
+      addStep("\u26A0\uFE0F", t("captchaExpiredOrIncorrect"), null, "error");
+      continue;
+    }
+
+    addStep("\u274C", t("loginFailed"), friendlyLoginError(loginResult.error), "error");
+    return null;
+  }
+}
+
+async function performClaimSteps(tabId, loginResult, account) {
+  addStep("\u2705", t("loggedInAs", { username: loginResult.username }), t("userId", { userId: loginResult.userId }), "success");
+  addStep("\u23F3", t("claimingDailyReward"), null, "pending");
+
+  const claimResult = await claimWithCredentialsInTab(tabId, loginResult.token, loginResult.userId);
+  if (!claimResult) {
+    addStep("\u274C", t("claimFailed"), t("noResultFromClaim"), "error");
+    return false;
+  }
+  if (!claimResult.ok) {
+    const step = claimResult.failedStep || "Unknown";
+    const call = claimResult && claimResult.call;
+    const stateVal = call && call.response && call.response.state;
+    const msg = friendlyErrorMessage(step, claimResult);
+    const isAlreadyClaimed = Number(stateVal) === 100024;
+    addStep(isAlreadyClaimed ? "\u26A0\uFE0F" : "\u274C", isAlreadyClaimed ? t("alreadyClaimed") : t("claimFailed"), msg, isAlreadyClaimed ? "success" : "error");
+    if (isAlreadyClaimed) {
+      account.claimedAt = new Date().toISOString();
+      await saveAccounts();
+      return true;
+    }
+    return false;
+  }
+
+  const rewardName = extractRewardName(claimResult.reward);
+  addStep(
+    "\u2705",
+    t("dailySignInRewardClaimed"),
+    rewardName
+      ? t("dayReward", { day: claimResult.dateNo, reward: rewardName })
+      : t("day", { day: claimResult.dateNo }),
+    "success"
+  );
+
+  addStep("\u2705", t("dailyTaskPrizeClaimed"), null, "success");
+
+  account.claimedAt = new Date().toISOString();
+  await saveAccounts();
+  return true;
+}
+
 async function claimAccount(index, buttonEl) {
   const account = state.accounts[index];
   if (!account) {
@@ -672,71 +768,13 @@ async function claimAccount(index, buttonEl) {
     }
 
     addStep("\u2705", t("websiteTabReady"), null, "success");
-    addStep("\u23F3", t("fetchingCaptcha"), null, "pending");
 
-    const captchaResult = await getCaptchaInTab(tab.id);
-    if (!captchaResult || !captchaResult.ok) {
-      addStep("\u274C", t("captchaFailed"), captchaResult ? captchaResult.error : t("noResultFromCaptcha"), "error");
+    const loginResult = await doLoginWithCaptchaRetry(tab.id, account);
+    if (!loginResult || loginResult === CANCELLED) {
       return;
     }
 
-    showCaptchaModal(captchaResult.dataUrl);
-    const code = await waitForCaptchaInput();
-    if (!code) {
-      addStep("\u274C", t("cancelled"), t("youCancelledCaptcha"), "error");
-      return;
-    }
-
-    addStep("\u23F3", t("loggingInAs", { username: account.username }), null, "pending");
-
-    const loginResult = await doLoginInTab(tab.id, account.username, account.password, code);
-    if (!loginResult) {
-      addStep("\u274C", t("loginFailed"), t("noResultFromLogin"), "error");
-      return;
-    }
-    if (!loginResult.ok) {
-      addStep("\u274C", t("loginFailed"), friendlyLoginError(loginResult.error), "error");
-      return;
-    }
-    if (!loginResult.userId || !loginResult.token) {
-      addStep("\u274C", t("loginFailed"), t("tokenOrUserIdMissing"), "error");
-      return;
-    }
-
-    addStep("\u2705", t("loggedInAs", { username: loginResult.username }), t("userId", { userId: loginResult.userId }), "success");
-
-    addStep("\u23F3", t("claimingDailyReward"), null, "pending");
-
-    const claimResult = await claimWithCredentialsInTab(tab.id, loginResult.token, loginResult.userId);
-    if (!claimResult) {
-      addStep("\u274C", t("claimFailed"), t("noResultFromClaim"), "error");
-      return;
-    }
-    if (!claimResult.ok) {
-      const step = claimResult.failedStep || "Unknown";
-      const call = claimResult && claimResult.call;
-      const stateVal = call && call.response && call.response.state;
-      const msg = friendlyErrorMessage(step, claimResult);
-      const isAlreadyClaimed = Number(stateVal) === 100024;
-      addStep(isAlreadyClaimed ? "\u26A0\uFE0F" : "\u274C", isAlreadyClaimed ? t("alreadyClaimed") : t("claimFailed"), msg, isAlreadyClaimed ? "success" : "error");
-      return;
-    }
-
-    const rewardName = extractRewardName(claimResult.reward);
-    addStep(
-      "\u2705",
-      t("dailySignInRewardClaimed"),
-      rewardName
-        ? t("dayReward", { day: claimResult.dateNo, reward: rewardName })
-        : t("day", { day: claimResult.dateNo }),
-      "success"
-    );
-
-    addStep("\u2705", t("dailyTaskPrizeClaimed"), null, "success");
-
-    account.claimedAt = new Date().toISOString();
-    await saveAccounts();
-    renderAccounts();
+    await performClaimSteps(tab.id, loginResult, account);
 
   } catch (error) {
     addStep("\u274C", t("error"), error.message, "error");
@@ -744,6 +782,74 @@ async function claimAccount(index, buttonEl) {
     clearActiveClaimBlock();
     buttonEl.disabled = false;
     buttonEl.textContent = originalText;
+  }
+}
+
+async function claimAllAccounts() {
+  if (isClaimAllRunning) return;
+  isClaimAllRunning = true;
+
+  if (els.btnClaimAll) {
+    els.btnClaimAll.disabled = true;
+    els.btnClaimAll.textContent = t("working");
+  }
+
+  document.querySelectorAll(".btn-claim").forEach((btn) => { btn.disabled = true; });
+
+  clearResults();
+
+  try {
+    addStep("\u23F3", t("findingWebsiteTab"), null, "pending");
+
+    let tab = await findSiteTab();
+    if (!tab) {
+      addStep("\u23F3", t("openingWebsite"), null, "pending");
+      const newTab = await chromeCall("tabs", "create", [{ url: SITE_ORIGIN + "/" }]);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      tab = await findSiteTab();
+      if (!tab) {
+        addStep("\u274C", t("websiteNotFound"), t("couldNotOpenWebsite"), "error");
+        return;
+      }
+    }
+
+    addStep("\u2705", t("websiteTabReady"), null, "success");
+
+    const unclaimedAccounts = state.accounts.filter((a) => !a.claimedAt || isClaimResetDue(a.claimedAt));
+
+    if (unclaimedAccounts.length === 0) {
+      addStep("\u2705", t("allAccountsClaimed"), null, "success");
+      return;
+    }
+
+    for (const account of unclaimedAccounts) {
+      createClaimBlock(account.username);
+
+      const loginResult = await doLoginWithCaptchaRetry(tab.id, account);
+      if (loginResult === CANCELLED) {
+        clearActiveClaimBlock();
+        break;
+      }
+      if (!loginResult) {
+        clearActiveClaimBlock();
+        continue;
+      }
+
+      await performClaimSteps(tab.id, loginResult, account);
+      clearActiveClaimBlock();
+    }
+
+    addStep("\u2705", t("claimAllComplete"), null, "success");
+
+  } catch (error) {
+    addStep("\u274C", t("error"), error.message, "error");
+  } finally {
+    isClaimAllRunning = false;
+    if (els.btnClaimAll) {
+      els.btnClaimAll.disabled = false;
+      els.btnClaimAll.textContent = t("claimAll");
+    }
+    renderAccounts();
   }
 }
 
@@ -776,6 +882,7 @@ document.addEventListener("DOMContentLoaded", () => {
   els.btnBackToSingle.addEventListener("click", switchToSingle);
   els.btnBulkEdit.addEventListener("click", editBulkAdd);
   els.btnBulkConfirm.addEventListener("click", confirmBulkAdd);
+  els.btnClaimAll.addEventListener("click", claimAllAccounts);
   els.captchaSubmit.addEventListener("click", onCaptchaSubmit);
   els.captchaCancel.addEventListener("click", onCaptchaCancel);
   els.captchaInput.addEventListener("keydown", (event) => {
