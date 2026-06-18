@@ -131,6 +131,7 @@ h1 {
   display: grid;
   gap: 10px;
   padding: 10px;
+  position: relative;
 }
 
 .add-form {
@@ -182,6 +183,7 @@ h1 {
 .accounts-toolbar {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
   padding: 2px 0;
 }
 
@@ -203,6 +205,28 @@ h1 {
 }
 
 .btn-claim-all:disabled {
+  background: #b8c2cf;
+  cursor: not-allowed;
+}
+
+.btn-play-event-all {
+  background: #8957e5;
+  border: 0;
+  border-radius: 6px;
+  color: #ffffff;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  min-height: 32px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.btn-play-event-all:hover:not(:disabled) {
+  background: #6e40c9;
+}
+
+.btn-play-event-all:disabled {
   background: #b8c2cf;
   cursor: not-allowed;
 }
@@ -259,6 +283,21 @@ h1 {
 }
 
 .btn-claim:disabled {
+  background: #b8c2cf;
+  cursor: not-allowed;
+}
+
+.btn-play-event {
+  background: #8957e5;
+  border: 0;
+  color: #ffffff;
+}
+
+.btn-play-event:hover:not(:disabled) {
+  background: #6e40c9;
+}
+
+.btn-play-event:disabled {
   background: #b8c2cf;
   cursor: not-allowed;
 }
@@ -349,7 +388,7 @@ h1 {
   display: flex;
   inset: 0;
   justify-content: center;
-  position: fixed;
+  position: absolute;
   z-index: 50;
 }
 
@@ -448,9 +487,17 @@ h1 {
 
 .account-done {
   color: #2da44e;
-  font-size: 13px;
-  margin-left: 6px;
-  vertical-align: middle;
+  font-size: 11px;
+  margin-left: 4px;
+}
+
+.account-event-done {
+  background: #8957e5;
+  color: #ffffff;
+  border-radius: 3px;
+  font-size: 10px;
+  margin-left: 4px;
+  padding: 0 4px;
 }
 
 /* Bulk add toggle */

@@ -8,6 +8,7 @@ const state = {
 
 let activeClaimBlock = null;
 let isClaimAllRunning = false;
+let isPlayEventAllRunning = false;
 
 const CANCELLED = { __cancelled: true };
 
@@ -33,6 +34,7 @@ const els = {
   btnBulkEdit: document.getElementById("btnBulkEdit"),
   btnBulkConfirm: document.getElementById("btnBulkConfirm"),
   btnClaimAll: document.getElementById("btnClaimAll"),
+  btnPlayEventAll: document.getElementById("btnPlayEventAll"),
 };
 
 function applyTranslations() {
@@ -415,25 +417,352 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
         }
 
         var reward = findRewardForDate(signInData, dateNo);
+        var rawTotalDay = signInData && signInData.data ? signInData.data.totalDay : -1;
+        var rawFullPrizeStatus = signInData && signInData.data ? signInData.data.fullPrizeStatus : -1;
+        var totalDay = Number(rawTotalDay);
+        var fullPrizeStatus = Number(rawFullPrizeStatus);
+        // Derive totalDay from signInDateList length if the field is missing
+        if (!Number.isFinite(totalDay) || totalDay <= 0) {
+          var list = signInData && signInData.data && Array.isArray(signInData.data.signInDateList)
+            ? signInData.data.signInDateList
+            : [];
+          totalDay = list.length;
+        }
+        // If fullPrizeStatus is missing, default to 0 (unclaimed) so we always try
+        if (!Number.isFinite(fullPrizeStatus)) {
+          fullPrizeStatus = 0;
+        }
+
+        function buildMonthStr() {
+          var curYear = signInData && signInData.data ? signInData.data.curYear : null;
+          var todayDate = signInData && signInData.data ? signInData.data.todayDate : null;
+          var monthStr = "";
+          if (curYear && todayDate) {
+            var monthMatch = String(todayDate).match(/^(\d{2})\./);
+            if (monthMatch) {
+              monthStr = String(curYear) + monthMatch[1];
+            }
+          }
+          if (!monthStr) {
+            var now = new Date();
+            monthStr = now.getFullYear() + String(now.getMonth() + 1).padStart(2, "0");
+          }
+          return monthStr;
+        }
+
+        function buildDiceActivityName() {
+          return "20260617_dice_activity";
+        }
+
+        var fullPrizeClaimed = false;
+        var fullPrizeResponse = null;
+
+        // All days already signed — skip daily claims and go straight to full prize
+        if (signDay >= totalDay || dateNo > totalDay) {
+          if (signDay === totalDay) {
+            var fullPrize = await fetchJson("/webapi/signIn/getfullPrize", makePayload({ month: buildMonthStr() }));
+            if (apiSucceeded(fullPrize)) {
+              fullPrizeClaimed = true;
+              fullPrizeResponse = fullPrize.response;
+            }
+          }
+
+          var diceActivityName = buildDiceActivityName();
+          var diceDailyTask1Claimed = false;
+          var diceDailyTask2Claimed = false;
+          var diceDailyTask1AlreadyClaimed = false;
+          var diceDailyTask2AlreadyClaimed = false;
+          var diceDailyTask1TaskNotCompleted = false;
+          var diceDailyTask2TaskNotCompleted = false;
+          var diceGameRolls = 0;
+          var diceGameResults = [];
+
+          var diceDailyTask1 = await fetchJson("/webapi/DiceAct/getDailyTask", makePayload({ activityName: diceActivityName, taskId: 1 }));
+          if (apiSucceeded(diceDailyTask1)) {
+            diceDailyTask1Claimed = true;
+          } else {
+            var s1 = Number(diceDailyTask1.response && diceDailyTask1.response.state);
+            if (s1 === 400005) { diceDailyTask1Claimed = true; diceDailyTask1TaskNotCompleted = true; }
+            else if (s1 === 100024 || s1 === 100005 || s1 === 400004 || s1 === 500) { diceDailyTask1Claimed = true; diceDailyTask1AlreadyClaimed = true; }
+          }
+
+          var diceDailyTask2 = await fetchJson("/webapi/DiceAct/getDailyTask", makePayload({ activityName: diceActivityName, taskId: 2 }));
+          if (apiSucceeded(diceDailyTask2)) {
+            diceDailyTask2Claimed = true;
+          } else {
+            var s2 = Number(diceDailyTask2.response && diceDailyTask2.response.state);
+            if (s2 === 400005) { diceDailyTask2Claimed = true; diceDailyTask2TaskNotCompleted = true; }
+            else if (s2 === 100024 || s2 === 100005 || s2 === 400004 || s2 === 500) { diceDailyTask2Claimed = true; diceDailyTask2AlreadyClaimed = true; }
+          }
+
+          var activityInfo = await fetchJson("/webapi/DiceAct/getActivityInfo", makePayload({ activityName: diceActivityName }));
+          if (apiSucceeded(activityInfo) && activityInfo.response && activityInfo.response.data) {
+            var diceCount = Number(activityInfo.response.data.diceCount) || 0;
+            for (var i = 0; i < diceCount; i++) {
+              var roll = await fetchJson("/webapi/DiceAct/startGame", makePayload({ activityName: diceActivityName }));
+              if (apiSucceeded(roll)) {
+                diceGameRolls++;
+                diceGameResults.push(roll.response);
+              } else {
+                var rollState = Number(roll.response && roll.response.state);
+                if (rollState === 400002 || rollState === 100024 || rollState === 100005 || rollState === 500) { break; }
+                break;
+              }
+            }
+          }
+
+          return {
+            ok: true,
+            dateNo: dateNo,
+            reward: reward,
+            taskPrizeAlreadyClaimed: true,
+            fullPrizeClaimed: fullPrizeClaimed,
+            fullPrizeResponse: fullPrizeResponse,
+            diceDailyTask1Claimed: diceDailyTask1Claimed,
+            diceDailyTask1AlreadyClaimed: diceDailyTask1AlreadyClaimed,
+            diceDailyTask1TaskNotCompleted: diceDailyTask1TaskNotCompleted,
+            diceDailyTask2Claimed: diceDailyTask2Claimed,
+            diceDailyTask2AlreadyClaimed: diceDailyTask2AlreadyClaimed,
+            diceDailyTask2TaskNotCompleted: diceDailyTask2TaskNotCompleted,
+            diceGameRolls: diceGameRolls,
+            diceGameResults: diceGameResults,
+            steps: [
+              { name: "getSignInList", response: signInList.response },
+              { name: "diceGetDailyTask1", response: diceDailyTask1.response },
+              { name: "diceGetDailyTask2", response: diceDailyTask2.response },
+              { name: "diceGetActivityInfo", response: activityInfo.response },
+            ],
+          };
+        }
 
         var doSignin = await fetchJson("/webapi/signIn/doSignin", makePayload({ dateNo: dateNo, signInType: 2 }));
+        var doSigninAlreadyClaimed = false;
         if (!apiSucceeded(doSignin)) {
-          return { ok: false, failedStep: "doSignin", dateNo: dateNo, call: doSignin };
+          var doSigninState = doSignin.response && doSignin.response.state;
+          var doSigninHttp = doSignin.httpStatus;
+          var doSigninBodyStatus = doSignin.response && doSignin.response.status;
+          if (Number(doSigninState) === 100024 || Number(doSigninState) === 500 || Number(doSigninHttp) === 500 || Number(doSigninBodyStatus) === 500) {
+            doSigninAlreadyClaimed = true;
+          } else {
+            return { ok: false, failedStep: "doSignin", dateNo: dateNo, call: doSignin };
+          }
         }
 
         var taskPrize = await fetchJson("/webapi/task/getTaskPrize", makePayload({ taskId: 1 }));
+        var taskPrizeAlreadyClaimed = false;
         if (!apiSucceeded(taskPrize)) {
-          return { ok: false, failedStep: "getTaskPrize", dateNo: dateNo, call: taskPrize };
+          var taskPrizeState = taskPrize.response && taskPrize.response.state;
+          var taskPrizeHttp = taskPrize.httpStatus;
+          var taskPrizeBodyStatus = taskPrize.response && taskPrize.response.status;
+          if (Number(taskPrizeState) === 100024 || Number(taskPrizeState) === 100005 || Number(taskPrizeState) === 500 || Number(taskPrizeHttp) === 500 || Number(taskPrizeBodyStatus) === 500) {
+            taskPrizeAlreadyClaimed = true;
+          } else {
+            return { ok: false, failedStep: "getTaskPrize", dateNo: dateNo, call: taskPrize };
+          }
+        }
+
+        if (dateNo === totalDay) {
+          var endMonthPrize = await fetchJson("/webapi/signIn/getfullPrize", makePayload({ month: buildMonthStr() }));
+          if (apiSucceeded(endMonthPrize)) {
+            fullPrizeClaimed = true;
+            fullPrizeResponse = endMonthPrize.response;
+          }
+        }
+
+        var diceActivityName = buildDiceActivityName();
+        var diceDailyTask1Claimed = false;
+        var diceDailyTask2Claimed = false;
+        var diceDailyTask1AlreadyClaimed = false;
+        var diceDailyTask2AlreadyClaimed = false;
+        var diceDailyTask1TaskNotCompleted = false;
+        var diceDailyTask2TaskNotCompleted = false;
+        var diceGameRolls = 0;
+        var diceGameResults = [];
+
+        var diceDailyTask1 = await fetchJson("/webapi/DiceAct/getDailyTask", makePayload({ activityName: diceActivityName, taskId: 1 }));
+        if (apiSucceeded(diceDailyTask1)) {
+          diceDailyTask1Claimed = true;
+        } else {
+          var s1 = Number(diceDailyTask1.response && diceDailyTask1.response.state);
+          if (s1 === 400005) { diceDailyTask1Claimed = true; diceDailyTask1TaskNotCompleted = true; }
+          else if (s1 === 100024 || s1 === 100005 || s1 === 400004 || s1 === 500) { diceDailyTask1Claimed = true; diceDailyTask1AlreadyClaimed = true; }
+        }
+
+        var diceDailyTask2 = await fetchJson("/webapi/DiceAct/getDailyTask", makePayload({ activityName: diceActivityName, taskId: 2 }));
+        if (apiSucceeded(diceDailyTask2)) {
+          diceDailyTask2Claimed = true;
+        } else {
+          var s2 = Number(diceDailyTask2.response && diceDailyTask2.response.state);
+          if (s2 === 400005) { diceDailyTask2Claimed = true; diceDailyTask2TaskNotCompleted = true; }
+          else if (s2 === 100024 || s2 === 100005 || s2 === 400004 || s2 === 500) { diceDailyTask2Claimed = true; diceDailyTask2AlreadyClaimed = true; }
+        }
+
+        var activityInfo = await fetchJson("/webapi/DiceAct/getActivityInfo", makePayload({ activityName: diceActivityName }));
+        if (apiSucceeded(activityInfo) && activityInfo.response && activityInfo.response.data) {
+          var diceCount = Number(activityInfo.response.data.diceCount) || 0;
+          for (var i = 0; i < diceCount; i++) {
+            var roll = await fetchJson("/webapi/DiceAct/startGame", makePayload({ activityName: diceActivityName }));
+            if (apiSucceeded(roll)) {
+              diceGameRolls++;
+              diceGameResults.push(roll.response);
+            } else {
+              var rollState = Number(roll.response && roll.response.state);
+              if (rollState === 400002 || rollState === 100024 || rollState === 100005 || rollState === 500) { break; }
+              break;
+            }
+          }
         }
 
         return {
           ok: true,
           dateNo: dateNo,
           reward: reward,
+          doSigninAlreadyClaimed: doSigninAlreadyClaimed,
+          taskPrizeAlreadyClaimed: taskPrizeAlreadyClaimed,
+          fullPrizeClaimed: fullPrizeClaimed,
+          fullPrizeResponse: fullPrizeResponse,
+          diceDailyTask1Claimed: diceDailyTask1Claimed,
+          diceDailyTask1AlreadyClaimed: diceDailyTask1AlreadyClaimed,
+          diceDailyTask1TaskNotCompleted: diceDailyTask1TaskNotCompleted,
+          diceDailyTask2Claimed: diceDailyTask2Claimed,
+          diceDailyTask2AlreadyClaimed: diceDailyTask2AlreadyClaimed,
+          diceDailyTask2TaskNotCompleted: diceDailyTask2TaskNotCompleted,
+          diceGameRolls: diceGameRolls,
+          diceGameResults: diceGameResults,
           steps: [
             { name: "getSignInList", response: signInList.response },
             { name: "doSignin", response: doSignin.response },
             { name: "getTaskPrize", response: taskPrize.response },
+            { name: "diceGetDailyTask1", response: diceDailyTask1.response },
+            { name: "diceGetDailyTask2", response: diceDailyTask2.response },
+            { name: "diceGetActivityInfo", response: activityInfo.response },
+          ],
+        };
+      } catch (e) {
+        return { ok: false, failedStep: "exception", error: e.message };
+      }
+    },
+  }]);
+
+  return result && result.result;
+}
+
+async function playEventWithCredentialsInTab(tabId, token, userId) {
+  const [result] = await chromeCall("scripting", "executeScript", [{
+    target: { tabId },
+    world: "MAIN",
+    args: [{ token, userId }],
+    func: async function playEventInWebsite(args) {
+      var apiOrigin = "http://mfapi.818long.com";
+
+      function makePayload(extra) {
+        return Object.assign({}, extra, {
+          userId: args.userId,
+          platForm: "web",
+        });
+      }
+
+      async function fetchJson(endpoint, body) {
+        var response = await fetch(apiOrigin + endpoint, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            token: args.token,
+            userId: args.userId,
+          },
+          body: JSON.stringify(body),
+        });
+
+        var text = await response.text();
+        var json;
+        try {
+          json = text ? JSON.parse(text) : {};
+        } catch (e) {
+          return {
+            ok: false,
+            endpoint: endpoint,
+            httpStatus: response.status,
+            error: "Invalid JSON: " + text.slice(0, 180),
+          };
+        }
+
+        return {
+          ok: response.ok,
+          endpoint: endpoint,
+          httpStatus: response.status,
+          response: json,
+        };
+      }
+
+      function apiSucceeded(call) {
+        return call && call.ok && call.response && Number(call.response.state) === 200;
+      }
+
+      function buildDiceActivityName() {
+        return "20260617_dice_activity";
+      }
+
+      try {
+        var diceActivityName = buildDiceActivityName();
+        var diceDailyTask1Claimed = false;
+        var diceDailyTask2Claimed = false;
+        var diceDailyTask1AlreadyClaimed = false;
+        var diceDailyTask2AlreadyClaimed = false;
+        var diceDailyTask1TaskNotCompleted = false;
+        var diceDailyTask2TaskNotCompleted = false;
+        var diceGameRolls = 0;
+        var diceGameResults = [];
+
+        var diceDailyTask1 = await fetchJson("/webapi/DiceAct/getDailyTask", makePayload({ activityName: diceActivityName, taskId: 1 }));
+        if (apiSucceeded(diceDailyTask1)) {
+          diceDailyTask1Claimed = true;
+        } else {
+          var s1 = Number(diceDailyTask1.response && diceDailyTask1.response.state);
+          if (s1 === 400005) { diceDailyTask1Claimed = true; diceDailyTask1TaskNotCompleted = true; }
+          else if (s1 === 100024 || s1 === 100005 || s1 === 400004 || s1 === 500) { diceDailyTask1Claimed = true; diceDailyTask1AlreadyClaimed = true; }
+        }
+
+        var diceDailyTask2 = await fetchJson("/webapi/DiceAct/getDailyTask", makePayload({ activityName: diceActivityName, taskId: 2 }));
+        if (apiSucceeded(diceDailyTask2)) {
+          diceDailyTask2Claimed = true;
+        } else {
+          var s2 = Number(diceDailyTask2.response && diceDailyTask2.response.state);
+          if (s2 === 400005) { diceDailyTask2Claimed = true; diceDailyTask2TaskNotCompleted = true; }
+          else if (s2 === 100024 || s2 === 100005 || s2 === 400004 || s2 === 500) { diceDailyTask2Claimed = true; diceDailyTask2AlreadyClaimed = true; }
+        }
+
+        var activityInfo = await fetchJson("/webapi/DiceAct/getActivityInfo", makePayload({ activityName: diceActivityName }));
+        if (apiSucceeded(activityInfo) && activityInfo.response && activityInfo.response.data) {
+          var diceCount = Number(activityInfo.response.data.diceCount) || 0;
+          for (var i = 0; i < diceCount; i++) {
+            var roll = await fetchJson("/webapi/DiceAct/startGame", makePayload({ activityName: diceActivityName }));
+            if (apiSucceeded(roll)) {
+              diceGameRolls++;
+              diceGameResults.push(roll.response);
+            } else {
+              var rollState = Number(roll.response && roll.response.state);
+              if (rollState === 400002 || rollState === 100024 || rollState === 100005 || rollState === 500) { break; }
+              break;
+            }
+          }
+        }
+
+        return {
+          ok: true,
+          diceDailyTask1Claimed: diceDailyTask1Claimed,
+          diceDailyTask1AlreadyClaimed: diceDailyTask1AlreadyClaimed,
+          diceDailyTask1TaskNotCompleted: diceDailyTask1TaskNotCompleted,
+          diceDailyTask2Claimed: diceDailyTask2Claimed,
+          diceDailyTask2AlreadyClaimed: diceDailyTask2AlreadyClaimed,
+          diceDailyTask2TaskNotCompleted: diceDailyTask2TaskNotCompleted,
+          diceGameRolls: diceGameRolls,
+          diceGameResults: diceGameResults,
+          steps: [
+            { name: "diceGetDailyTask1", response: diceDailyTask1.response },
+            { name: "diceGetDailyTask2", response: diceDailyTask2.response },
+            { name: "diceGetActivityInfo", response: activityInfo.response },
           ],
         };
       } catch (e) {
@@ -519,12 +848,21 @@ function renderAccounts() {
     name.textContent = account.username;
 
     const isDone = account.claimedAt && !isClaimResetDue(account.claimedAt);
+    const isEventDone = account.eventPlayedAt && !isClaimResetDue(account.eventPlayedAt);
     if (isDone) {
       const tick = document.createElement("span");
       tick.className = "account-done";
       tick.textContent = "\u2705";
       tick.title = t("claimedToday");
       name.appendChild(tick);
+    }
+
+    if (isEventDone) {
+      const eventTick = document.createElement("span");
+      eventTick.className = "account-event-done";
+      eventTick.textContent = "\u2713";
+      eventTick.title = t("eventPlayedToday");
+      name.appendChild(eventTick);
     }
 
     const actions = document.createElement("div");
@@ -712,8 +1050,12 @@ async function performClaimSteps(tabId, loginResult, account) {
     const step = claimResult.failedStep || "Unknown";
     const call = claimResult && claimResult.call;
     const stateVal = call && call.response && call.response.state;
+    const httpStatusVal = call && call.httpStatus;
+    const bodyStatusVal = call && call.response && call.response.status;
     const msg = friendlyErrorMessage(step, claimResult);
-    const isAlreadyClaimed = Number(stateVal) === 100024;
+    // Treat doSignin or getTaskPrize "already claimed" failures as soft errors
+    const isAlreadyClaimed = (step === "doSignin" || step === "getTaskPrize") &&
+      (Number(stateVal) === 100024 || Number(stateVal) === 100005 || Number(stateVal) === 500 || Number(httpStatusVal) === 500 || Number(bodyStatusVal) === 500);
     addStep(isAlreadyClaimed ? "\u26A0\uFE0F" : "\u274C", isAlreadyClaimed ? t("alreadyClaimed") : t("claimFailed"), msg, isAlreadyClaimed ? "success" : "error");
     if (isAlreadyClaimed) {
       account.claimedAt = new Date().toISOString();
@@ -724,18 +1066,75 @@ async function performClaimSteps(tabId, loginResult, account) {
   }
 
   const rewardName = extractRewardName(claimResult.reward);
-  addStep(
-    "\u2705",
-    t("dailySignInRewardClaimed"),
-    rewardName
-      ? t("dayReward", { day: claimResult.dateNo, reward: rewardName })
-      : t("day", { day: claimResult.dateNo }),
-    "success"
-  );
+  if (claimResult.doSigninAlreadyClaimed) {
+    addStep("\u26A0\uFE0F", t("alreadyClaimed"), t("dailySignInAlreadyClaimed"), "success");
+  } else {
+    addStep(
+      "\u2705",
+      t("dailySignInRewardClaimed"),
+      rewardName
+        ? t("dayReward", { day: claimResult.dateNo, reward: rewardName })
+        : t("day", { day: claimResult.dateNo }),
+      "success"
+    );
+  }
 
-  addStep("\u2705", t("dailyTaskPrizeClaimed"), null, "success");
+  if (claimResult.taskPrizeAlreadyClaimed) {
+    addStep("\u26A0\uFE0F", t("alreadyClaimed"), t("dailyTaskAlreadyClaimed"), "success");
+  } else {
+    addStep("\u2705", t("dailyTaskPrizeClaimed"), null, "success");
+  }
+
+  if (claimResult.fullPrizeClaimed) {
+    addStep("\u2705", t("fullPrizeClaimed"), null, "success");
+  }
+
+  if (claimResult.diceDailyTask1Claimed) {
+    const detail = claimResult.diceDailyTask1TaskNotCompleted
+      ? t("taskNotCompleted")
+      : (claimResult.diceDailyTask1AlreadyClaimed ? t("alreadyClaimed") : null);
+    addStep((claimResult.diceDailyTask1TaskNotCompleted || claimResult.diceDailyTask1AlreadyClaimed) ? "\u26A0\uFE0F" : "\u2705", t("eventTaskClaimed"), "Task 1" + (detail ? " — " + detail : ""), "success");
+  } else {
+    const step = claimResult.steps && claimResult.steps.find((s) => s.name === "diceGetDailyTask1");
+    const resp = step && step.response;
+    const detail = "state=" + ((resp && resp.state) || "?") + (resp && resp.message ? " " + resp.message : "");
+    addStep("\u274C", t("eventTaskFailed"), "Task 1: " + detail, "error");
+  }
+
+  if (claimResult.diceDailyTask2Claimed) {
+    const detail = claimResult.diceDailyTask2TaskNotCompleted
+      ? t("taskNotCompleted")
+      : (claimResult.diceDailyTask2AlreadyClaimed ? t("alreadyClaimed") : null);
+    addStep((claimResult.diceDailyTask2TaskNotCompleted || claimResult.diceDailyTask2AlreadyClaimed) ? "\u26A0\uFE0F" : "\u2705", t("eventTaskClaimed"), "Task 2" + (detail ? " — " + detail : ""), "success");
+  } else {
+    const step = claimResult.steps && claimResult.steps.find((s) => s.name === "diceGetDailyTask2");
+    const resp = step && step.response;
+    const detail = "state=" + ((resp && resp.state) || "?") + (resp && resp.message ? " " + resp.message : "");
+    addStep("\u26A0\uFE0F", t("eventTaskFailed"), "Task 2: " + detail, "success");
+  }
+
+  if (claimResult.diceGameRolls > 0) {
+    const lastRoll = claimResult.diceGameResults[claimResult.diceGameResults.length - 1];
+    const rewardName = lastRoll && lastRoll.data && lastRoll.data.rewardName ? lastRoll.data.rewardName : "";
+    const remaining = lastRoll && lastRoll.data && typeof lastRoll.data.remainingDiceCount === "number"
+      ? " (" + t("diceRemaining", { count: lastRoll.data.remainingDiceCount }) + ")"
+      : "";
+    addStep("\u2705", t("eventGameStarted"), claimResult.diceGameRolls + " roll(s)" + (rewardName ? " — " + rewardName : "") + remaining, "success");
+  } else {
+    const step = claimResult.steps && claimResult.steps.find((s) => s.name === "diceGetActivityInfo");
+    const resp = step && step.response;
+    const diceCount = resp && resp.data && typeof resp.data.diceCount !== "undefined" ? resp.data.diceCount : "?";
+    if (Number(diceCount) === 0) {
+      addStep("\u26A0\uFE0F", t("eventGameFailed"), t("noDiceAvailable"), "success");
+    } else {
+      addStep("\u274C", t("eventGameFailed"), "diceCount=" + diceCount, "error");
+    }
+  }
 
   account.claimedAt = new Date().toISOString();
+  if (claimResult.diceGameRolls > 0 || (claimResult.diceDailyTask1Claimed && claimResult.diceDailyTask2Claimed)) {
+    account.eventPlayedAt = new Date().toISOString();
+  }
   await saveAccounts();
   return true;
 }
@@ -780,8 +1179,7 @@ async function claimAccount(index, buttonEl) {
     addStep("\u274C", t("error"), error.message, "error");
   } finally {
     clearActiveClaimBlock();
-    buttonEl.disabled = false;
-    buttonEl.textContent = originalText;
+    renderAccounts();
   }
 }
 
@@ -795,6 +1193,7 @@ async function claimAllAccounts() {
   }
 
   document.querySelectorAll(".btn-claim").forEach((btn) => { btn.disabled = true; });
+  document.querySelectorAll(".btn-play-event").forEach((btn) => { btn.disabled = true; });
 
   clearResults();
 
@@ -853,6 +1252,183 @@ async function claimAllAccounts() {
   }
 }
 
+async function playEventSteps(tabId, loginResult, account) {
+  addStep("\u23F3", t("playingEvent"), null, "pending");
+
+  const eventResult = await playEventWithCredentialsInTab(tabId, loginResult.token, loginResult.userId);
+  if (!eventResult) {
+    addStep("\u274C", t("eventFailed"), t("noResultFromClaim"), "error");
+    return false;
+  }
+  if (!eventResult.ok) {
+    const msg = eventResult.error || t("failedAt", { step: eventResult.failedStep || "unknown" });
+    addStep("\u274C", t("eventFailed"), msg, "error");
+    return false;
+  }
+
+  if (eventResult.diceDailyTask1Claimed) {
+    const detail = eventResult.diceDailyTask1TaskNotCompleted
+      ? t("taskNotCompleted")
+      : (eventResult.diceDailyTask1AlreadyClaimed ? t("alreadyClaimed") : null);
+    addStep((eventResult.diceDailyTask1TaskNotCompleted || eventResult.diceDailyTask1AlreadyClaimed) ? "\u26A0\uFE0F" : "\u2705", t("eventTaskClaimed"), "Task 1" + (detail ? " — " + detail : ""), "success");
+  } else {
+    const step = eventResult.steps.find((s) => s.name === "diceGetDailyTask1");
+    const resp = step && step.response;
+    const detail = "state=" + ((resp && resp.state) || "?") + (resp && resp.message ? " " + resp.message : "");
+    addStep("\u274C", t("eventTaskFailed"), "Task 1: " + detail, "error");
+  }
+
+  if (eventResult.diceDailyTask2Claimed) {
+    const detail = eventResult.diceDailyTask2TaskNotCompleted
+      ? t("taskNotCompleted")
+      : (eventResult.diceDailyTask2AlreadyClaimed ? t("alreadyClaimed") : null);
+    addStep((eventResult.diceDailyTask2TaskNotCompleted || eventResult.diceDailyTask2AlreadyClaimed) ? "\u26A0\uFE0F" : "\u2705", t("eventTaskClaimed"), "Task 2" + (detail ? " — " + detail : ""), "success");
+  } else {
+    const step = eventResult.steps.find((s) => s.name === "diceGetDailyTask2");
+    const resp = step && step.response;
+    const detail = "state=" + ((resp && resp.state) || "?") + (resp && resp.message ? " " + resp.message : "");
+    addStep("\u26A0\uFE0F", t("eventTaskFailed"), "Task 2: " + detail, "success");
+  }
+
+  if (eventResult.diceGameRolls > 0) {
+    const lastRoll = eventResult.diceGameResults[eventResult.diceGameResults.length - 1];
+    const rewardName = lastRoll && lastRoll.data && lastRoll.data.rewardName ? lastRoll.data.rewardName : "";
+    const remaining = lastRoll && lastRoll.data && typeof lastRoll.data.remainingDiceCount === "number"
+      ? " (" + t("diceRemaining", { count: lastRoll.data.remainingDiceCount }) + ")"
+      : "";
+    addStep("\u2705", t("eventGameStarted"), eventResult.diceGameRolls + " roll(s)" + (rewardName ? " — " + rewardName : "") + remaining, "success");
+  } else {
+    const step = eventResult.steps.find((s) => s.name === "diceGetActivityInfo");
+    const resp = step && step.response;
+    const diceCount = resp && resp.data && typeof resp.data.diceCount !== "undefined" ? resp.data.diceCount : "?";
+    if (Number(diceCount) === 0) {
+      addStep("\u26A0\uFE0F", t("eventGameFailed"), t("noDiceAvailable"), "success");
+    } else {
+      addStep("\u274C", t("eventGameFailed"), "diceCount=" + diceCount, "error");
+    }
+  }
+
+  if (account) {
+    account.eventPlayedAt = new Date().toISOString();
+    await saveAccounts();
+  }
+
+  return true;
+}
+
+async function playEventAccount(index, buttonEl) {
+  const account = state.accounts[index];
+  if (!account) {
+    return;
+  }
+
+  const originalText = buttonEl.textContent;
+  buttonEl.disabled = true;
+  buttonEl.textContent = t("working");
+
+  createClaimBlock(account.username);
+
+  try {
+    addStep("\u23F3", t("findingWebsiteTab"), null, "pending");
+
+    let tab = await findSiteTab();
+    if (!tab) {
+      addStep("\u23F3", t("openingWebsite"), null, "pending");
+      const newTab = await chromeCall("tabs", "create", [{ url: SITE_ORIGIN + "/" }]);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      tab = await findSiteTab();
+      if (!tab) {
+        addStep("\u274C", t("websiteNotFound"), t("couldNotOpenWebsite"), "error");
+        return;
+      }
+    }
+
+    addStep("\u2705", t("websiteTabReady"), null, "success");
+
+    const loginResult = await doLoginWithCaptchaRetry(tab.id, account);
+    if (!loginResult || loginResult === CANCELLED) {
+      return;
+    }
+
+    await playEventSteps(tab.id, loginResult, account);
+
+  } catch (error) {
+    addStep("\u274C", t("error"), error.message, "error");
+  } finally {
+    clearActiveClaimBlock();
+    buttonEl.disabled = false;
+    buttonEl.textContent = originalText;
+  }
+}
+
+async function playEventAllAccounts() {
+  if (isPlayEventAllRunning) return;
+  isPlayEventAllRunning = true;
+
+  if (els.btnPlayEventAll) {
+    els.btnPlayEventAll.disabled = true;
+    els.btnPlayEventAll.textContent = t("working");
+  }
+
+  document.querySelectorAll(".btn-play-event").forEach((btn) => { btn.disabled = true; });
+
+  clearResults();
+
+  try {
+    addStep("\u23F3", t("findingWebsiteTab"), null, "pending");
+
+    let tab = await findSiteTab();
+    if (!tab) {
+      addStep("\u23F3", t("openingWebsite"), null, "pending");
+      const newTab = await chromeCall("tabs", "create", [{ url: SITE_ORIGIN + "/" }]);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      tab = await findSiteTab();
+      if (!tab) {
+        addStep("\u274C", t("websiteNotFound"), t("couldNotOpenWebsite"), "error");
+        return;
+      }
+    }
+
+    addStep("\u2705", t("websiteTabReady"), null, "success");
+
+    const unplayedAccounts = state.accounts.filter((a) => !a.eventPlayedAt || isClaimResetDue(a.eventPlayedAt));
+
+    if (unplayedAccounts.length === 0) {
+      addStep("\u2705", t("allEventsPlayed"), null, "success");
+      return;
+    }
+
+    for (const account of unplayedAccounts) {
+      createClaimBlock(account.username);
+
+      const loginResult = await doLoginWithCaptchaRetry(tab.id, account);
+      if (loginResult === CANCELLED) {
+        clearActiveClaimBlock();
+        break;
+      }
+      if (!loginResult) {
+        clearActiveClaimBlock();
+        continue;
+      }
+
+      await playEventSteps(tab.id, loginResult, account);
+      clearActiveClaimBlock();
+    }
+
+    addStep("\u2705", t("playEventAllComplete"), null, "success");
+
+  } catch (error) {
+    addStep("\u274C", t("error"), error.message, "error");
+  } finally {
+    isPlayEventAllRunning = false;
+    if (els.btnPlayEventAll) {
+      els.btnPlayEventAll.disabled = false;
+      els.btnPlayEventAll.textContent = t("playEventAll");
+    }
+    renderAccounts();
+  }
+}
+
 function onCaptchaSubmit() {
   const code = els.captchaInput.value.trim();
   if (!code) {
@@ -883,6 +1459,9 @@ document.addEventListener("DOMContentLoaded", () => {
   els.btnBulkEdit.addEventListener("click", editBulkAdd);
   els.btnBulkConfirm.addEventListener("click", confirmBulkAdd);
   els.btnClaimAll.addEventListener("click", claimAllAccounts);
+  if (els.btnPlayEventAll) {
+    els.btnPlayEventAll.addEventListener("click", playEventAllAccounts);
+  }
   els.captchaSubmit.addEventListener("click", onCaptchaSubmit);
   els.captchaCancel.addEventListener("click", onCaptchaCancel);
   els.captchaInput.addEventListener("keydown", (event) => {

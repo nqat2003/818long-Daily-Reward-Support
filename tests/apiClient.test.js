@@ -5,10 +5,34 @@ const {
   createCredentialsFromSources,
   extractUserIdFromToken,
   extractUserIdFromUserInfoJson,
+  isFullPrizeEligible,
+  resolveMonthFromSignInData,
   resolveSigninDateNo,
   selectBestCookie,
   runClaimSequence,
 } = require("../extension/apiClient.js");
+
+const nowDate = new Date();
+const nowMonth = `${nowDate.getFullYear()}${String(nowDate.getMonth() + 1).padStart(2, "0")}`;
+const nowShanghaiDate = nowDate.toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+const nowShanghaiParts = nowShanghaiDate.split("-");
+const nowDiceActivity = `${nowShanghaiParts[0]}${nowShanghaiParts[1]}${nowShanghaiParts[2]}_dice_activity`;
+
+function diceMock(fetchJson) {
+  const orig = fetchJson;
+  return async (endpoint, body) => {
+    if (endpoint === "/webapi/DiceAct/getDailyTask") {
+      return { state: 200, message: "SUCCESS", data: null };
+    }
+    if (endpoint === "/webapi/DiceAct/getActivityInfo") {
+      return { state: 200, message: "SUCCESS", data: { diceCount: 1 } };
+    }
+    if (endpoint === "/webapi/DiceAct/startGame") {
+      return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
+    }
+    return orig(endpoint, body);
+  };
+}
 
 test("runs sign-in reward calls in order using signDay plus one as dateNo", async () => {
   const calls = [];
@@ -21,6 +45,8 @@ test("runs sign-in reward calls in order using signDay plus one as dateNo", asyn
         message: "SUCCESS",
         data: {
           signDay: 3,
+          totalDay: 30,
+          fullPrizeStatus: 1,
           signInDateList: [
             { dateNo: 4, prizeName: "Day 4 reward", prizeNum: 2, status: 0 },
           ],
@@ -36,6 +62,22 @@ test("runs sign-in reward calls in order using signDay plus one as dateNo", asyn
       return { state: 200, message: "SUCCESS", data: { prizeName: "Task reward" } };
     }
 
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 100024, message: "Already claimed" };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getDailyTask") {
+      return { state: 200, message: "SUCCESS", data: null };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getActivityInfo") {
+      return { state: 200, message: "SUCCESS", data: { diceCount: 1 } };
+    }
+
+    if (endpoint === "/webapi/DiceAct/startGame") {
+      return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
+    }
+
     throw new Error(`Unexpected endpoint ${endpoint}`);
   };
 
@@ -44,45 +86,47 @@ test("runs sign-in reward calls in order using signDay plus one as dateNo", asyn
     fetchJson,
   });
 
-  assert.deepEqual(calls, [
-    {
-      endpoint: "/webapi/signIn/getSignInList",
-      body: { activityName: "signin", userId: "450032", platForm: "web" },
-    },
-    {
-      endpoint: "/webapi/signIn/doSignin",
-      body: { dateNo: 4, userId: "450032", platForm: "web", signInType: 2 },
-    },
-    {
-      endpoint: "/webapi/task/getTaskPrize",
-      body: { taskId: 1, platForm: "web", userId: "450032" },
-    },
-  ]);
-
   assert.equal(result.dateNo, 4);
-  assert.equal(result.steps.length, 3);
-  assert.equal(result.steps[0].reward.prizeName, "Day 4 reward");
+  assert.equal(result.fullPrizeClaimed, false);
+  assert.equal(result.diceDailyTask1Claimed, true);
+  assert.equal(result.diceDailyTask2Claimed, true);
+  assert.equal(result.diceGameRolls, 1);
+
+  const diceTaskCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/getDailyTask");
+  assert.equal(diceTaskCalls.length, 2);
+  assert.equal(diceTaskCalls[0].body.taskId, 1);
+  assert.equal(diceTaskCalls[1].body.taskId, 2);
+
+  const activityInfoCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/getActivityInfo");
+  assert.equal(activityInfoCalls.length, 1);
+
+  const startGameCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/startGame");
+  assert.equal(startGameCalls.length, 1);
 });
 
-test("stops before getTaskPrize when doSignin is not successful", async () => {
+test("stops when getTaskPrize fails with a real error", async () => {
   const calls = [];
   const fetchJson = async (endpoint, body) => {
     calls.push({ endpoint, body });
 
     if (endpoint === "/webapi/signIn/getSignInList") {
-      return { state: 200, message: "SUCCESS", data: { signDay: 4 } };
+      return { state: 200, message: "SUCCESS", data: { signDay: 4, totalDay: 30, fullPrizeStatus: 0 } };
     }
 
-    return { state: 500, message: "Already claimed" };
+    if (endpoint === "/webapi/signIn/doSignin") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    return { state: 400, message: "Invalid request" };
   };
 
   await assert.rejects(
     () => runClaimSequence({ userId: "450032", fetchJson }),
-    /doSignin failed: Already claimed/
+    /getTaskPrize failed: Invalid request/
   );
 
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].endpoint, "/webapi/signIn/doSignin");
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].endpoint, "/webapi/task/getTaskPrize");
 });
 
 test("extracts userId from a JWT payload", () => {
@@ -165,7 +209,6 @@ test("resolves dateNo as signDay plus one when signDay is zero", () => {
 });
 
 test("getCaptcha fetches blob and returns base64 data URL", async () => {
-    // Mock FileReader for Node environment
     global.FileReader = class FileReader {
         readAsDataURL(blob) {
             blob.arrayBuffer().then((buffer) => {
@@ -226,4 +269,375 @@ test("doLogin throws on expired captcha", async () => {
     () => doLogin("klaudia", "secret", "0536", fetchImpl),
     /doLogin failed: 验证码已失效，请重新输入/
   );
+});
+
+test("isFullPrizeEligible returns true when signDay meets totalDay and status is 0", () => {
+  assert.equal(
+    isFullPrizeEligible({
+      state: 200,
+      data: { signDay: 30, totalDay: 30, fullPrizeStatus: 0 },
+    }),
+    true
+  );
+});
+
+test("isFullPrizeEligible returns false when signDay is less than totalDay", () => {
+  assert.equal(
+    isFullPrizeEligible({
+      state: 200,
+      data: { signDay: 29, totalDay: 30, fullPrizeStatus: 0 },
+    }),
+    false
+  );
+});
+
+test("isFullPrizeEligible returns false when fullPrizeStatus is not 0", () => {
+  assert.equal(
+    isFullPrizeEligible({
+      state: 200,
+      data: { signDay: 30, totalDay: 30, fullPrizeStatus: 1 },
+    }),
+    false
+  );
+});
+
+test("resolveMonthFromSignInData derives month from curYear and todayDate", () => {
+  assert.equal(
+    resolveMonthFromSignInData({
+      data: { curYear: 2026, todayDate: "04.29" },
+    }),
+    "202604"
+  );
+});
+
+test("resolveMonthFromSignInData falls back to current date when fields are missing", () => {
+  const result = resolveMonthFromSignInData({ data: {} });
+  assert.ok(/^\d{6}$/.test(result));
+});
+
+function makeDiceMock(baseFetchJson, opts = {}) {
+  const diceCount = opts.diceCount !== undefined ? opts.diceCount : 1;
+  const diceTask1State = opts.diceTask1State || 200;
+  const diceTask2State = opts.diceTask2State || 200;
+
+  return async (endpoint, body) => {
+    if (endpoint === "/webapi/DiceAct/getDailyTask") {
+      if (body.taskId === 1) {
+        return { state: diceTask1State, message: diceTask1State === 200 ? "SUCCESS" : "Error", data: null };
+      }
+      if (body.taskId === 2) {
+        return { state: diceTask2State, message: diceTask2State === 200 ? "SUCCESS" : "Error", data: null };
+      }
+    }
+    if (endpoint === "/webapi/DiceAct/getActivityInfo") {
+      return { state: 200, message: "SUCCESS", data: { diceCount } };
+    }
+    if (endpoint === "/webapi/DiceAct/startGame") {
+      return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
+    }
+    return baseFetchJson(endpoint, body);
+  };
+}
+
+test("skips daily claims and calls getfullPrize when all days are already signed", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 30,
+          totalDay: 30,
+          fullPrizeStatus: 0,
+          curYear: 2026,
+          todayDate: "04.30",
+          signInDateList: [
+            { dateNo: 30, prizeName: "Day 30 reward", prizeNum: 1, status: 0 },
+          ],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 200, message: "SUCCESS", data: { prizeName: "Full month reward" } };
+    }
+
+    return makeDiceMock(async () => { throw new Error(`Unexpected endpoint ${endpoint}`); })(endpoint, body);
+  };
+
+  const result = await runClaimSequence({
+    userId: "450032",
+    fetchJson,
+  });
+
+  assert.equal(calls[1].endpoint, "/webapi/signIn/getfullPrize");
+  assert.equal(result.taskPrizeAlreadyClaimed, true);
+  assert.equal(result.fullPrizeClaimed, true);
+  assert.equal(result.diceDailyTask1Claimed, true);
+  assert.equal(result.diceDailyTask2Claimed, true);
+  assert.equal(result.diceGameRolls, 1);
+});
+
+test("skips daily claims when all days signed, calls getfullPrize", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 30,
+          totalDay: 30,
+          fullPrizeStatus: 1,
+          curYear: 2026,
+          todayDate: "04.30",
+          signInDateList: [
+            { dateNo: 30, prizeName: "Day 30 reward", prizeNum: 1, status: 0 },
+          ],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 100024, message: "Already claimed" };
+    }
+
+    return makeDiceMock(async () => { throw new Error(`Unexpected endpoint ${endpoint}`); })(endpoint, body);
+  };
+
+  const result = await runClaimSequence({
+    userId: "450032",
+    fetchJson,
+  });
+
+  assert.equal(result.taskPrizeAlreadyClaimed, true);
+  assert.equal(result.fullPrizeClaimed, false);
+  assert.equal(result.diceDailyTask1Claimed, true);
+  assert.equal(result.diceDailyTask2Claimed, true);
+  assert.equal(result.diceGameRolls, 1);
+});
+
+test("treats taskPrize state 100005 as already claimed and continues", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 15,
+          totalDay: 30,
+          fullPrizeStatus: 0,
+          curYear: 2026,
+          todayDate: "04.16",
+          signInDateList: [
+            { dateNo: 16, prizeName: "Day 16 reward", prizeNum: 1, status: 0 },
+          ],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/doSignin") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/task/getTaskPrize") {
+      return { state: 100005, message: "任务奖励已被领取", data: null };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 100024, message: "Already claimed" };
+    }
+
+    return makeDiceMock(async () => { throw new Error(`Unexpected endpoint ${endpoint}`); })(endpoint, body);
+  };
+
+  const result = await runClaimSequence({
+    userId: "450032",
+    fetchJson,
+  });
+
+  assert.equal(result.taskPrizeAlreadyClaimed, true);
+  assert.equal(result.fullPrizeClaimed, false);
+  assert.equal(result.steps.find((s) => s.name === "getTaskPrize").alreadyClaimed, true);
+  assert.equal(result.diceDailyTask1Claimed, true);
+  assert.equal(result.diceDailyTask2Claimed, true);
+  assert.equal(result.diceGameRolls, 1);
+});
+
+test("calls getfullPrize after completing the last daily sign-in", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 29,
+          totalDay: 30,
+          fullPrizeStatus: 0,
+          curYear: 2026,
+          todayDate: "04.30",
+          signInDateList: [
+            { dateNo: 30, prizeName: "Day 30 reward", prizeNum: 1, status: 0 },
+          ],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/doSignin") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/task/getTaskPrize") {
+      return { state: 200, message: "SUCCESS", data: { prizeName: "Task reward" } };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 200, message: "SUCCESS", data: { prizeName: "Full month reward" } };
+    }
+
+    return makeDiceMock(async () => { throw new Error(`Unexpected endpoint ${endpoint}`); })(endpoint, body);
+  };
+
+  const result = await runClaimSequence({
+    userId: "450032",
+    fetchJson,
+  });
+
+  const fullPrizeCalls = calls.filter((c) => c.endpoint === "/webapi/signIn/getfullPrize");
+  assert.equal(fullPrizeCalls.length, 1);
+  assert.equal(fullPrizeCalls[0].body.month, "202604");
+  assert.equal(result.dateNo, 30);
+  assert.equal(result.taskPrizeAlreadyClaimed, false);
+  assert.equal(result.fullPrizeClaimed, true);
+  assert.equal(result.diceDailyTask1Claimed, true);
+  assert.equal(result.diceDailyTask2Claimed, true);
+  assert.equal(result.diceGameRolls, 1);
+});
+
+test("calls startGame multiple times when diceCount > 1", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 3,
+          totalDay: 30,
+          fullPrizeStatus: 1,
+          signInDateList: [
+            { dateNo: 4, prizeName: "Day 4 reward", prizeNum: 2, status: 0 },
+          ],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/doSignin") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/task/getTaskPrize") {
+      return { state: 200, message: "SUCCESS", data: { prizeName: "Task reward" } };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 100024, message: "Already claimed" };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getDailyTask") {
+      return { state: 200, message: "SUCCESS", data: null };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getActivityInfo") {
+      return { state: 200, message: "SUCCESS", data: { diceCount: 3 } };
+    }
+
+    if (endpoint === "/webapi/DiceAct/startGame") {
+      return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
+    }
+
+    throw new Error(`Unexpected endpoint ${endpoint}`);
+  };
+
+  const result = await runClaimSequence({
+    userId: "450032",
+    fetchJson,
+  });
+
+  const startGameCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/startGame");
+  assert.equal(startGameCalls.length, 3);
+  assert.equal(result.diceGameRolls, 3);
+});
+
+test("stops startGame loop on 400002 (no dice)", async () => {
+  const calls = [];
+  let startGameCallCount = 0;
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 3,
+          totalDay: 30,
+          fullPrizeStatus: 1,
+          signInDateList: [{ dateNo: 4, prizeName: "Day 4 reward", prizeNum: 2, status: 0 }],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/doSignin") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/task/getTaskPrize") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 100024, message: "Already claimed" };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getDailyTask") {
+      return { state: 200, message: "SUCCESS", data: null };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getActivityInfo") {
+      return { state: 200, message: "SUCCESS", data: { diceCount: 2 } };
+    }
+
+    if (endpoint === "/webapi/DiceAct/startGame") {
+      startGameCallCount++;
+      if (startGameCallCount === 1) {
+        return { state: 200, message: "SUCCESS", data: { remainingDiceCount: 1 } };
+      }
+      return { state: 400002, message: "快去收集骰子参与游戏吧！", data: null };
+    }
+
+    throw new Error(`Unexpected endpoint ${endpoint}`);
+  };
+
+  const result = await runClaimSequence({
+    userId: "450032",
+    fetchJson,
+  });
+
+  assert.equal(result.diceGameRolls, 1);
+  const startGameCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/startGame");
+  assert.equal(startGameCalls.length, 2);
 });

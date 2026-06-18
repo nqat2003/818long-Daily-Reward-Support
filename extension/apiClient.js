@@ -48,6 +48,32 @@
     return 0;
   }
 
+  function resolveMonthFromSignInData(signInData) {
+    const data = signInData && signInData.data ? signInData.data : {};
+    if (data.curYear && data.todayDate) {
+      const monthMatch = String(data.todayDate).match(/^(\d{2})\./);
+      if (monthMatch) {
+        return String(data.curYear) + monthMatch[1];
+      }
+    }
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    return `${year}${month}`;
+  }
+
+  function resolveDiceActivityName() {
+    return "20260617_dice_activity";
+  }
+
+  function isFullPrizeEligible(signInData) {
+    const data = signInData && signInData.data ? signInData.data : {};
+    const signDay = Number(data.signDay);
+    const totalDay = Number(data.totalDay);
+    const fullPrizeStatus = Number(data.fullPrizeStatus);
+    return Number.isFinite(signDay) && Number.isFinite(totalDay) && signDay >= totalDay && fullPrizeStatus === 0;
+  }
+
   function decodeBase64Url(value) {
     const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
     const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
@@ -163,23 +189,259 @@
       reward: findRewardForDate(signInList, dateNo),
     });
 
+    const data = signInList.data || {};
+    const signDay = Number(data.signDay);
+    let totalDay = Number(data.totalDay);
+    let fullPrizeStatus = Number(data.fullPrizeStatus);
+    // Derive totalDay from signInDateList length if the field is missing
+    if (!Number.isFinite(totalDay) || totalDay <= 0) {
+      const list = Array.isArray(data.signInDateList) ? data.signInDateList : [];
+      totalDay = list.length;
+    }
+    // If fullPrizeStatus is missing, default to 0 (unclaimed) so we always try
+    if (!Number.isFinite(fullPrizeStatus)) {
+      fullPrizeStatus = 0;
+    }
+
+    // All days already signed — skip daily claims and go straight to full prize
+    if (signDay >= totalDay || dateNo > totalDay) {
+      const fullPrize = await fetchJson(
+        "/webapi/signIn/getfullPrize",
+        makePayload(userId, { month: resolveMonthFromSignInData(signInList) })
+      );
+      const fullPrizeClaimed = isSuccessful(fullPrize);
+      if (fullPrizeClaimed) {
+        steps.push({ name: "getfullPrize", ok: true, response: fullPrize });
+      }
+
+      const diceActivityName = resolveDiceActivityName();
+      let diceDailyTask1Claimed = false;
+      let diceDailyTask2Claimed = false;
+      let diceDailyTask1TaskNotCompleted = false;
+      let diceDailyTask2TaskNotCompleted = false;
+      let diceGameRolls = 0;
+      const diceGameResults = [];
+
+      const diceDailyTask1 = await fetchJson(
+        "/webapi/DiceAct/getDailyTask",
+        makePayload(userId, { activityName: diceActivityName, taskId: 1 })
+      );
+      if (isSuccessful(diceDailyTask1)) {
+        steps.push({ name: "diceGetDailyTask1", ok: true, response: diceDailyTask1 });
+        diceDailyTask1Claimed = true;
+      } else {
+        const s = Number(diceDailyTask1 && diceDailyTask1.state);
+        if (s === 400005) {
+          steps.push({ name: "diceGetDailyTask1", ok: true, taskNotCompleted: true, response: diceDailyTask1 });
+          diceDailyTask1Claimed = true;
+          diceDailyTask1TaskNotCompleted = true;
+        } else if (s === 100024 || s === 100005 || s === 400004 || s === 500) {
+          steps.push({ name: "diceGetDailyTask1", ok: true, alreadyClaimed: true, response: diceDailyTask1 });
+          diceDailyTask1Claimed = true;
+        } else {
+          steps.push({ name: "diceGetDailyTask1", ok: false, response: diceDailyTask1 });
+        }
+      }
+
+      const diceDailyTask2 = await fetchJson(
+        "/webapi/DiceAct/getDailyTask",
+        makePayload(userId, { activityName: diceActivityName, taskId: 2 })
+      );
+      if (isSuccessful(diceDailyTask2)) {
+        steps.push({ name: "diceGetDailyTask2", ok: true, response: diceDailyTask2 });
+        diceDailyTask2Claimed = true;
+      } else {
+        const s = Number(diceDailyTask2 && diceDailyTask2.state);
+        if (s === 400005) {
+          steps.push({ name: "diceGetDailyTask2", ok: true, taskNotCompleted: true, response: diceDailyTask2 });
+          diceDailyTask2Claimed = true;
+          diceDailyTask2TaskNotCompleted = true;
+        } else if (s === 100024 || s === 100005 || s === 400004 || s === 500) {
+          steps.push({ name: "diceGetDailyTask2", ok: true, alreadyClaimed: true, response: diceDailyTask2 });
+          diceDailyTask2Claimed = true;
+        } else {
+          steps.push({ name: "diceGetDailyTask2", ok: false, response: diceDailyTask2 });
+        }
+      }
+
+      const activityInfo = await fetchJson(
+        "/webapi/DiceAct/getActivityInfo",
+        makePayload(userId, { activityName: diceActivityName })
+      );
+      if (isSuccessful(activityInfo) && activityInfo.data && typeof activityInfo.data.diceCount === "number") {
+        const diceCount = activityInfo.data.diceCount;
+        steps.push({ name: "diceGetActivityInfo", ok: true, response: activityInfo });
+        for (let i = 0; i < diceCount; i++) {
+          const roll = await fetchJson(
+            "/webapi/DiceAct/startGame",
+            makePayload(userId, { activityName: diceActivityName })
+          );
+          if (isSuccessful(roll)) {
+            diceGameRolls++;
+            diceGameResults.push(roll);
+            steps.push({ name: "diceStartGame", ok: true, response: roll });
+          } else {
+            const rollState = Number(roll && roll.state);
+            if (rollState === 400002 || rollState === 100024 || rollState === 100005 || rollState === 500) {
+              steps.push({ name: "diceStartGame", ok: true, alreadyClaimed: true, response: roll });
+              break;
+            }
+            steps.push({ name: "diceStartGame", ok: false, response: roll });
+            break;
+          }
+        }
+      } else {
+        steps.push({ name: "diceGetActivityInfo", ok: false, response: activityInfo });
+      }
+
+      return {
+        dateNo: Number(dateNo),
+        steps,
+        taskPrizeAlreadyClaimed: true,
+        fullPrizeClaimed,
+        diceDailyTask1Claimed,
+        diceDailyTask1TaskNotCompleted,
+        diceDailyTask2Claimed,
+        diceDailyTask2TaskNotCompleted,
+        diceGameRolls,
+        diceGameResults,
+      };
+    }
+
     const doSignin = await fetchJson(
       "/webapi/signIn/doSignin",
       makePayload(userId, { dateNo: Number(dateNo), signInType: 2 })
     );
-    assertSuccess("doSignin", doSignin);
-    steps.push({ name: "doSignin", ok: true, response: doSignin });
+    let doSigninAlreadyClaimed = false;
+    if (!isSuccessful(doSignin)) {
+      const stateVal = Number(doSignin.state);
+      if (stateVal === 100024 || stateVal === 500) {
+        doSigninAlreadyClaimed = true;
+      } else {
+        assertSuccess("doSignin", doSignin);
+      }
+    }
+    steps.push({ name: "doSignin", ok: true, alreadyClaimed: doSigninAlreadyClaimed, response: doSignin });
 
     const taskPrize = await fetchJson(
       "/webapi/task/getTaskPrize",
       makePayload(userId, { taskId: 1 })
     );
-    assertSuccess("getTaskPrize", taskPrize);
-    steps.push({ name: "getTaskPrize", ok: true, response: taskPrize });
+    let taskPrizeAlreadyClaimed = false;
+    if (!isSuccessful(taskPrize)) {
+      const stateVal = Number(taskPrize.state);
+      if (stateVal === 100024 || stateVal === 100005 || stateVal === 500) {
+        taskPrizeAlreadyClaimed = true;
+      } else {
+        assertSuccess("getTaskPrize", taskPrize);
+      }
+    }
+    steps.push({ name: "getTaskPrize", ok: true, alreadyClaimed: taskPrizeAlreadyClaimed, response: taskPrize });
+
+    let fullPrizeClaimed = false;
+    {
+      const fullPrize = await fetchJson(
+        "/webapi/signIn/getfullPrize",
+        makePayload(userId, { month: resolveMonthFromSignInData(signInList) })
+      );
+      if (isSuccessful(fullPrize)) {
+        steps.push({ name: "getfullPrize", ok: true, response: fullPrize });
+        fullPrizeClaimed = true;
+      }
+    }
+
+const diceActivityName = resolveDiceActivityName();
+    let diceDailyTask1Claimed = false;
+    let diceDailyTask2Claimed = false;
+    let diceDailyTask1TaskNotCompleted = false;
+    let diceDailyTask2TaskNotCompleted = false;
+    let diceGameRolls = 0;
+    const diceGameResults = [];
+
+    const diceDailyTask1 = await fetchJson(
+      "/webapi/DiceAct/getDailyTask",
+      makePayload(userId, { activityName: diceActivityName, taskId: 1 })
+    );
+    if (isSuccessful(diceDailyTask1)) {
+      steps.push({ name: "diceGetDailyTask1", ok: true, response: diceDailyTask1 });
+      diceDailyTask1Claimed = true;
+    } else {
+      const s = Number(diceDailyTask1 && diceDailyTask1.state);
+      if (s === 400005) {
+        steps.push({ name: "diceGetDailyTask1", ok: true, taskNotCompleted: true, response: diceDailyTask1 });
+        diceDailyTask1Claimed = true;
+        diceDailyTask1TaskNotCompleted = true;
+      } else if (s === 100024 || s === 100005 || s === 400004 || s === 500) {
+        steps.push({ name: "diceGetDailyTask1", ok: true, alreadyClaimed: true, response: diceDailyTask1 });
+        diceDailyTask1Claimed = true;
+      } else {
+        steps.push({ name: "diceGetDailyTask1", ok: false, response: diceDailyTask1 });
+      }
+    }
+
+    const diceDailyTask2 = await fetchJson(
+      "/webapi/DiceAct/getDailyTask",
+      makePayload(userId, { activityName: diceActivityName, taskId: 2 })
+    );
+    if (isSuccessful(diceDailyTask2)) {
+      steps.push({ name: "diceGetDailyTask2", ok: true, response: diceDailyTask2 });
+      diceDailyTask2Claimed = true;
+    } else {
+      const s = Number(diceDailyTask2 && diceDailyTask2.state);
+      if (s === 400005) {
+        steps.push({ name: "diceGetDailyTask2", ok: true, taskNotCompleted: true, response: diceDailyTask2 });
+        diceDailyTask2Claimed = true;
+        diceDailyTask2TaskNotCompleted = true;
+      } else if (s === 100024 || s === 100005 || s === 400004 || s === 500) {
+        steps.push({ name: "diceGetDailyTask2", ok: true, alreadyClaimed: true, response: diceDailyTask2 });
+        diceDailyTask2Claimed = true;
+      } else {
+        steps.push({ name: "diceGetDailyTask2", ok: false, response: diceDailyTask2 });
+      }
+    }
+
+    const activityInfo = await fetchJson(
+      "/webapi/DiceAct/getActivityInfo",
+      makePayload(userId, { activityName: diceActivityName })
+    );
+    if (isSuccessful(activityInfo) && activityInfo.data && typeof activityInfo.data.diceCount === "number") {
+      const diceCount = activityInfo.data.diceCount;
+      steps.push({ name: "diceGetActivityInfo", ok: true, response: activityInfo });
+      for (let i = 0; i < diceCount; i++) {
+        const roll = await fetchJson(
+          "/webapi/DiceAct/startGame",
+          makePayload(userId, { activityName: diceActivityName })
+        );
+        if (isSuccessful(roll)) {
+          diceGameRolls++;
+          diceGameResults.push(roll);
+          steps.push({ name: "diceStartGame", ok: true, response: roll });
+        } else {
+          const rollState = Number(roll && roll.state);
+          if (rollState === 400002 || rollState === 100024 || rollState === 100005 || rollState === 500) {
+            steps.push({ name: "diceStartGame", ok: true, alreadyClaimed: true, response: roll });
+            break;
+          }
+          steps.push({ name: "diceStartGame", ok: false, response: roll });
+          break;
+        }
+      }
+    } else {
+      steps.push({ name: "diceGetActivityInfo", ok: false, response: activityInfo });
+    }
 
     return {
       dateNo: Number(dateNo),
       steps,
+      doSigninAlreadyClaimed,
+      taskPrizeAlreadyClaimed,
+      fullPrizeClaimed,
+      diceDailyTask1Claimed,
+      diceDailyTask1TaskNotCompleted,
+      diceDailyTask2Claimed,
+      diceDailyTask2TaskNotCompleted,
+      diceGameRolls,
+      diceGameResults,
     };
   }
 
@@ -302,6 +564,8 @@
     extractUserIdFromUserInfoJson,
     findRewardForDate,
     getCaptcha,
+    isFullPrizeEligible,
+    resolveMonthFromSignInData,
     resolveSigninDateNo,
     runClaimSequence,
     selectBestCookie,
