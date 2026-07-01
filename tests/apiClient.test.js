@@ -30,6 +30,9 @@ function diceMock(fetchJson) {
     if (endpoint === "/webapi/DiceAct/startGame") {
       return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
     }
+    if (endpoint === "/webapi/DiceAct/getPeakReward") {
+      return { state: 400004, message: "该奖励已经领取过了", data: null };
+    }
     return orig(endpoint, body);
   };
 }
@@ -76,6 +79,10 @@ test("runs sign-in reward calls in order using signDay plus one as dateNo", asyn
 
     if (endpoint === "/webapi/DiceAct/startGame") {
       return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getPeakReward") {
+      return { state: 400004, message: "该奖励已经领取过了", data: null };
     }
 
     throw new Error(`Unexpected endpoint ${endpoint}`);
@@ -335,6 +342,9 @@ function makeDiceMock(baseFetchJson, opts = {}) {
     if (endpoint === "/webapi/DiceAct/startGame") {
       return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
     }
+    if (endpoint === "/webapi/DiceAct/getPeakReward") {
+      return { state: 400004, message: "该奖励已经领取过了", data: null };
+    }
     return baseFetchJson(endpoint, body);
   };
 }
@@ -569,6 +579,10 @@ test("calls startGame multiple times when diceCount > 1", async () => {
       return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
     }
 
+    if (endpoint === "/webapi/DiceAct/getPeakReward") {
+      return { state: 400004, message: "该奖励已经领取过了", data: null };
+    }
+
     throw new Error(`Unexpected endpoint ${endpoint}`);
   };
 
@@ -629,6 +643,10 @@ test("stops startGame loop on 400002 (no dice)", async () => {
       return { state: 400002, message: "快去收集骰子参与游戏吧！", data: null };
     }
 
+    if (endpoint === "/webapi/DiceAct/getPeakReward") {
+      return { state: 400004, message: "该奖励已经领取过了", data: null };
+    }
+
     throw new Error(`Unexpected endpoint ${endpoint}`);
   };
 
@@ -640,4 +658,95 @@ test("stops startGame loop on 400002 (no dice)", async () => {
   assert.equal(result.diceGameRolls, 1);
   const startGameCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/startGame");
   assert.equal(startGameCalls.length, 2);
+});
+
+test("claims the dice peak reward with rewardItemId 99 after rolling", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: {
+          signDay: 3,
+          totalDay: 30,
+          fullPrizeStatus: 1,
+          signInDateList: [{ dateNo: 4, prizeName: "Day 4 reward", prizeNum: 2, status: 0 }],
+        },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/doSignin") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/task/getTaskPrize") {
+      return { state: 200, message: "SUCCESS" };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 100024, message: "Already claimed" };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getDailyTask") {
+      return { state: 200, message: "SUCCESS", data: null };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getActivityInfo") {
+      return { state: 200, message: "SUCCESS", data: { diceCount: 1 } };
+    }
+
+    if (endpoint === "/webapi/DiceAct/startGame") {
+      return { state: 200, message: "SUCCESS", data: { diceResult: 3, rewardName: "源土", remainingDiceCount: 0 } };
+    }
+
+    if (endpoint === "/webapi/DiceAct/getPeakReward") {
+      return { state: 200, message: "恭喜您获得奖励：5月宠物箱1号(低几率)(绑定)", data: null };
+    }
+
+    throw new Error(`Unexpected endpoint ${endpoint}`);
+  };
+
+  const result = await runClaimSequence({
+    userId: "478817",
+    fetchJson,
+  });
+
+  const peakRewardCalls = calls.filter((c) => c.endpoint === "/webapi/DiceAct/getPeakReward");
+  assert.equal(peakRewardCalls.length, 1);
+  assert.equal(peakRewardCalls[0].body.rewardItemId, 99);
+  assert.equal(peakRewardCalls[0].body.activityName, "20260617_dice_activity");
+  assert.equal(result.dicePeakRewardClaimed, true);
+  assert.equal(result.dicePeakRewardAlreadyClaimed, false);
+});
+
+test("marks dice peak reward as already claimed on state 400004", async () => {
+  const calls = [];
+  const fetchJson = async (endpoint, body) => {
+    calls.push({ endpoint, body });
+
+    if (endpoint === "/webapi/signIn/getSignInList") {
+      return {
+        state: 200,
+        message: "SUCCESS",
+        data: { signDay: 30, totalDay: 30, fullPrizeStatus: 0, curYear: 2026, todayDate: "04.30", signInDateList: [] },
+      };
+    }
+
+    if (endpoint === "/webapi/signIn/getfullPrize") {
+      return { state: 200, message: "SUCCESS", data: { prizeName: "Full month reward" } };
+    }
+
+    return makeDiceMock(async () => { throw new Error(`Unexpected endpoint ${endpoint}`); })(endpoint, body);
+  };
+
+  const result = await runClaimSequence({
+    userId: "478817",
+    fetchJson,
+  });
+
+  assert.equal(result.dicePeakRewardClaimed, false);
+  assert.equal(result.dicePeakRewardAlreadyClaimed, true);
 });

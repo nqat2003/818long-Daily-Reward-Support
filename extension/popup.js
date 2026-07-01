@@ -511,6 +511,16 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
             }
           }
 
+          var peakReward = await fetchJson("/webapi/DiceAct/getPeakReward", makePayload({ activityName: diceActivityName, rewardItemId: 99 }));
+          var dicePeakRewardClaimed = false;
+          var dicePeakRewardAlreadyClaimed = false;
+          if (apiSucceeded(peakReward)) {
+            dicePeakRewardClaimed = true;
+          } else {
+            var ps0 = Number(peakReward.response && peakReward.response.state);
+            if (ps0 === 400004 || ps0 === 100024 || ps0 === 100005 || ps0 === 500) { dicePeakRewardAlreadyClaimed = true; }
+          }
+
           return {
             ok: true,
             dateNo: dateNo,
@@ -526,11 +536,14 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
             diceDailyTask2TaskNotCompleted: diceDailyTask2TaskNotCompleted,
             diceGameRolls: diceGameRolls,
             diceGameResults: diceGameResults,
+            dicePeakRewardClaimed: dicePeakRewardClaimed,
+            dicePeakRewardAlreadyClaimed: dicePeakRewardAlreadyClaimed,
             steps: [
               { name: "getSignInList", response: signInList.response },
               { name: "diceGetDailyTask1", response: diceDailyTask1.response },
               { name: "diceGetDailyTask2", response: diceDailyTask2.response },
               { name: "diceGetActivityInfo", response: activityInfo.response },
+              { name: "diceGetPeakReward", response: peakReward.response },
             ],
           };
         }
@@ -613,6 +626,16 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
           }
         }
 
+        var peakReward = await fetchJson("/webapi/DiceAct/getPeakReward", makePayload({ activityName: diceActivityName, rewardItemId: 99 }));
+        var dicePeakRewardClaimed = false;
+        var dicePeakRewardAlreadyClaimed = false;
+        if (apiSucceeded(peakReward)) {
+          dicePeakRewardClaimed = true;
+        } else {
+          var ps1 = Number(peakReward.response && peakReward.response.state);
+          if (ps1 === 400004 || ps1 === 100024 || ps1 === 100005 || ps1 === 500) { dicePeakRewardAlreadyClaimed = true; }
+        }
+
         return {
           ok: true,
           dateNo: dateNo,
@@ -629,6 +652,8 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
           diceDailyTask2TaskNotCompleted: diceDailyTask2TaskNotCompleted,
           diceGameRolls: diceGameRolls,
           diceGameResults: diceGameResults,
+          dicePeakRewardClaimed: dicePeakRewardClaimed,
+          dicePeakRewardAlreadyClaimed: dicePeakRewardAlreadyClaimed,
           steps: [
             { name: "getSignInList", response: signInList.response },
             { name: "doSignin", response: doSignin.response },
@@ -636,6 +661,7 @@ async function claimWithCredentialsInTab(tabId, token, userId) {
             { name: "diceGetDailyTask1", response: diceDailyTask1.response },
             { name: "diceGetDailyTask2", response: diceDailyTask2.response },
             { name: "diceGetActivityInfo", response: activityInfo.response },
+            { name: "diceGetPeakReward", response: peakReward.response },
           ],
         };
       } catch (e) {
@@ -749,6 +775,16 @@ async function playEventWithCredentialsInTab(tabId, token, userId) {
           }
         }
 
+        var peakReward = await fetchJson("/webapi/DiceAct/getPeakReward", makePayload({ activityName: diceActivityName, rewardItemId: 99 }));
+        var dicePeakRewardClaimed = false;
+        var dicePeakRewardAlreadyClaimed = false;
+        if (apiSucceeded(peakReward)) {
+          dicePeakRewardClaimed = true;
+        } else {
+          var ps2 = Number(peakReward.response && peakReward.response.state);
+          if (ps2 === 400004 || ps2 === 100024 || ps2 === 100005 || ps2 === 500) { dicePeakRewardAlreadyClaimed = true; }
+        }
+
         return {
           ok: true,
           diceDailyTask1Claimed: diceDailyTask1Claimed,
@@ -759,10 +795,13 @@ async function playEventWithCredentialsInTab(tabId, token, userId) {
           diceDailyTask2TaskNotCompleted: diceDailyTask2TaskNotCompleted,
           diceGameRolls: diceGameRolls,
           diceGameResults: diceGameResults,
+          dicePeakRewardClaimed: dicePeakRewardClaimed,
+          dicePeakRewardAlreadyClaimed: dicePeakRewardAlreadyClaimed,
           steps: [
             { name: "diceGetDailyTask1", response: diceDailyTask1.response },
             { name: "diceGetDailyTask2", response: diceDailyTask2.response },
             { name: "diceGetActivityInfo", response: activityInfo.response },
+            { name: "diceGetPeakReward", response: peakReward.response },
           ],
         };
       } catch (e) {
@@ -1131,6 +1170,20 @@ async function performClaimSteps(tabId, loginResult, account) {
     }
   }
 
+  if (claimResult.dicePeakRewardClaimed) {
+    const step = claimResult.steps && claimResult.steps.find((s) => s.name === "diceGetPeakReward");
+    const resp = step && step.response;
+    const msg = resp && resp.message ? resp.message : "";
+    addStep("\u2705", t("eventPeakRewardClaimed"), msg, "success");
+  } else if (claimResult.dicePeakRewardAlreadyClaimed) {
+    addStep("\u26A0\uFE0F", t("eventPeakRewardClaimed"), t("alreadyClaimed"), "success");
+  } else {
+    const step = claimResult.steps && claimResult.steps.find((s) => s.name === "diceGetPeakReward");
+    const resp = step && step.response;
+    const detail = "state=" + ((resp && resp.state) || "?") + (resp && resp.message ? " " + resp.message : "");
+    addStep("\u274C", t("eventPeakRewardFailed"), detail, "error");
+  }
+
   account.claimedAt = new Date().toISOString();
   if (claimResult.diceGameRolls > 0 || (claimResult.diceDailyTask1Claimed && claimResult.diceDailyTask2Claimed)) {
     account.eventPlayedAt = new Date().toISOString();
@@ -1306,6 +1359,20 @@ async function playEventSteps(tabId, loginResult, account) {
     } else {
       addStep("\u274C", t("eventGameFailed"), "diceCount=" + diceCount, "error");
     }
+  }
+
+  if (eventResult.dicePeakRewardClaimed) {
+    const step = eventResult.steps.find((s) => s.name === "diceGetPeakReward");
+    const resp = step && step.response;
+    const msg = resp && resp.message ? resp.message : "";
+    addStep("\u2705", t("eventPeakRewardClaimed"), msg, "success");
+  } else if (eventResult.dicePeakRewardAlreadyClaimed) {
+    addStep("\u26A0\uFE0F", t("eventPeakRewardClaimed"), t("alreadyClaimed"), "success");
+  } else {
+    const step = eventResult.steps.find((s) => s.name === "diceGetPeakReward");
+    const resp = step && step.response;
+    const detail = "state=" + ((resp && resp.state) || "?") + (resp && resp.message ? " " + resp.message : "");
+    addStep("\u274C", t("eventPeakRewardFailed"), detail, "error");
   }
 
   if (account) {

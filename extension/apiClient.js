@@ -74,6 +74,28 @@
     return Number.isFinite(signDay) && Number.isFinite(totalDay) && signDay >= totalDay && fullPrizeStatus === 0;
   }
 
+  async function claimDicePeakReward({ userId, diceActivityName, fetchJson, steps }) {
+    const peakReward = await fetchJson(
+      "/webapi/DiceAct/getPeakReward",
+      makePayload(userId, { activityName: diceActivityName, rewardItemId: 99 })
+    );
+    let dicePeakRewardClaimed = false;
+    let dicePeakRewardAlreadyClaimed = false;
+    if (isSuccessful(peakReward)) {
+      steps.push({ name: "diceGetPeakReward", ok: true, response: peakReward });
+      dicePeakRewardClaimed = true;
+    } else {
+      const s = Number(peakReward && peakReward.state);
+      if (s === 400004 || s === 100024 || s === 100005 || s === 500) {
+        steps.push({ name: "diceGetPeakReward", ok: true, alreadyClaimed: true, response: peakReward });
+        dicePeakRewardAlreadyClaimed = true;
+      } else {
+        steps.push({ name: "diceGetPeakReward", ok: false, response: peakReward });
+      }
+    }
+    return { dicePeakRewardClaimed, dicePeakRewardAlreadyClaimed };
+  }
+
   function decodeBase64Url(value) {
     const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
     const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
@@ -294,6 +316,13 @@
         steps.push({ name: "diceGetActivityInfo", ok: false, response: activityInfo });
       }
 
+      const peakRewardResult = await claimDicePeakReward({
+        userId,
+        diceActivityName,
+        fetchJson,
+        steps,
+      });
+
       return {
         dateNo: Number(dateNo),
         steps,
@@ -305,6 +334,8 @@
         diceDailyTask2TaskNotCompleted,
         diceGameRolls,
         diceGameResults,
+        dicePeakRewardClaimed: peakRewardResult.dicePeakRewardClaimed,
+        dicePeakRewardAlreadyClaimed: peakRewardResult.dicePeakRewardAlreadyClaimed,
       };
     }
 
@@ -430,6 +461,13 @@ const diceActivityName = resolveDiceActivityName();
       steps.push({ name: "diceGetActivityInfo", ok: false, response: activityInfo });
     }
 
+    const peakRewardResult = await claimDicePeakReward({
+      userId,
+      diceActivityName,
+      fetchJson,
+      steps,
+    });
+
     return {
       dateNo: Number(dateNo),
       steps,
@@ -442,6 +480,8 @@ const diceActivityName = resolveDiceActivityName();
       diceDailyTask2TaskNotCompleted,
       diceGameRolls,
       diceGameResults,
+      dicePeakRewardClaimed: peakRewardResult.dicePeakRewardClaimed,
+      dicePeakRewardAlreadyClaimed: peakRewardResult.dicePeakRewardAlreadyClaimed,
     };
   }
 
